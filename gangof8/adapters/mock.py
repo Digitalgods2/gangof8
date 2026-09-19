@@ -7,6 +7,9 @@ sides", "review", "compose", "draft"). No randomness, no network, no cost.
 
 from __future__ import annotations
 
+import json
+import re
+
 from ..models import Role
 from ..registry import AdapterResult
 
@@ -99,6 +102,68 @@ PANEL_VIEW = (
 )
 
 
+_PORTFOLIO_FIELDS = (
+    "PURPOSE", "STACK", "DEPENDENCIES", "RUN", "AUDIENCE", "COMPLETENESS",
+    "IMPLEMENTED", "EVIDENCE", "MARKET", "DIFFERENTIATION", "MONETIZATION",
+    "DEVELOPMENT DISTANCE", "LEVERAGE", "VERDICT", "NEXT STEPS",
+)
+
+
+def _mock_portfolio_artifact(prompt: str) -> str:
+    """Create a structurally valid portfolio artifact for free dry-runs."""
+    output_match = re.search(
+        r"(?im)^YOUR ASSIGNED OUTPUTS:\s*([^\r\n]+)", prompt
+    )
+    folder_match = re.search(
+        r"portfolio-folders:(\[[^\r\n]*\])", prompt
+    )
+    if not output_match or not folder_match:
+        return ""
+    output = output_match.group(1).split(",", 1)[0].strip()
+    try:
+        folders = [str(item) for item in json.loads(folder_match.group(1))]
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not output or not folders:
+        return ""
+    final_report = "work package: portfolio_report" in prompt.casefold()
+    lines: list[str] = []
+    if final_report:
+        lines.extend([
+            "EXECUTIVE SUMMARY",
+            *(
+                f"{index}. {name} — mock evidence-complete portfolio entry"
+                for index, name in enumerate(folders, 1)
+            ),
+            "",
+            "TOP OPPORTUNITIES",
+            *(f"- {name}: validate with a real model run." for name in folders[:5]),
+            "",
+        ])
+    for name in folders:
+        lines.append(f"APP: {name}")
+        values = {
+            "PURPOSE": "Offline mock workflow validation",
+            "STACK": "not established by reviewed files",
+            "DEPENDENCIES": "not established by reviewed files",
+            "RUN": "not established by reviewed files",
+            "AUDIENCE": "GangOf8 operator",
+            "COMPLETENESS": "Structure complete; source claims intentionally mocked",
+            "IMPLEMENTED": "Deterministic mock record generation",
+            "EVIDENCE": f"{name}/README.md (mock fixture path)",
+            "MARKET": "not evaluated in offline mock mode",
+            "DIFFERENTIATION": "not evaluated in offline mock mode",
+            "MONETIZATION": "not evaluated in offline mock mode",
+            "DEVELOPMENT DISTANCE": "requires real source evaluation",
+            "LEVERAGE": "validates orchestration without paid calls",
+            "VERDICT": "MOCK PASS — workflow structure only",
+            "NEXT STEPS": "Run paid evaluation after reviewing preflight",
+        }
+        lines.extend(f"{field}: {values[field]}" for field in _PORTFOLIO_FIELDS)
+        lines.append("")
+    return f"ARTIFACT: {output}\n" + "\n".join(lines) + "\nEND_ARTIFACT"
+
+
 class MockAdapter:
     local_process = False  # in-process double: never gate it behind the CLI bound
 
@@ -109,7 +174,10 @@ class MockAdapter:
     def call(self, role: Role, prompt: str, timeout_s: int,
              images: list[dict] | None = None) -> AdapterResult:
         lower = prompt.lower()
-        if role == Role.panelist:
+        portfolio = _mock_portfolio_artifact(prompt)
+        if portfolio:
+            content = portfolio
+        elif role == Role.panelist:
             content = PANEL_VIEW
         elif role == Role.lead:
             # A continuation request (truncated artifact) gets just the tail; any

@@ -214,6 +214,13 @@ ASSEMBLY_FAULT_ESCALATE_AT = int(
 # goal silently burned 283 calls on one file); an explicit human resume
 # grants another block this size. 0 disables the cap.
 GOAL_MAX_MODEL_CALLS = int(os.environ.get("GANGOF8_GOAL_MAX_MODEL_CALLS", "40"))
+# Portfolio audits have a deterministic package graph, so they also get a
+# tighter purpose-built ceiling. The generic goal budget is deliberately
+# larger because software builds can legitimately need several repair passes;
+# a read-only source inventory must not inherit that spending latitude.
+PORTFOLIO_MAX_MODEL_CALLS = int(
+    os.environ.get("GANGOF8_PORTFOLIO_MAX_MODEL_CALLS", "24")
+)
 # The strong CODIFIER (summarizer seat) that examines/finishes the panel's output
 # — best-of-N selection/review/fix/recover, authoring described files, finishing
 # cut-offs, fixing tests — is expected to think hard, so give it more headroom

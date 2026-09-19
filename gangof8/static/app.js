@@ -781,6 +781,10 @@ function _routeReview(preview, selectedProfile) {
     || preview?.rationale || "Matched to the task's scope, risk, and expected deliverables.";
   const alternatives = Array.isArray(route.alternatives) ? route.alternatives : [];
   const jev = route.jev;
+  const preflight = preview?.execution_preflight || {};
+  const calls = preflight.estimated_model_calls;
+  const packages = Array.isArray(preflight.packages) ? preflight.packages : [];
+  const gates = Array.isArray(preflight.gates) ? preflight.gates : [];
   return `
     <div class="route-review">
       <div class="route-kicker">Recommended execution</div>
@@ -790,6 +794,20 @@ function _routeReview(preview, selectedProfile) {
       </div>
       <div class="route-reason">${esc(reason)}</div>
       ${jev ? `<div class="sub">JEV intake: ${esc(jev.model || "decision model")} · ${jev.cached ? "cached · " : ""}${jev.applied ? "applied" : "shadow only"} · ${esc(String(jev.duration_ms || 0))} ms</div>` : ""}
+      ${(packages.length || calls || gates.length) ? `<div class="preflight-facts">
+        ${packages.length ? `<div><b>${packages.length}</b><span>planned packages</span></div>` : ""}
+        ${calls ? `<div><b>${esc(String(calls.expected))}</b><span>expected calls</span></div>
+          <div><b>${esc(String(calls.ceiling))}</b><span>hard call ceiling</span></div>` : ""}
+        ${gates.length ? `<div><b>${gates.length}</b><span>enforced gates</span></div>` : ""}
+      </div>` : ""}
+      ${packages.length ? `<details><summary>Inspect package graph and gates</summary>
+        <div class="preflight-graph">${packages.map((item, index) => `<div>
+          <b>${index + 1}. ${esc(item.title || item.package_id)}</b>
+          <span>${esc(item.owner || "unassigned")} · ${esc(item.participation || "focused")} · ${esc((item.outputs || []).join(", ") || "no file output")}</span>
+        </div>`).join("")}</div>
+        ${calls ? `<div class="sub">Estimate: ${esc(String(calls.minimum))} minimum / ${esc(String(calls.expected))} expected / ${esc(String(calls.ceiling))} maximum. ${esc(calls.basis || "")}</div>` : ""}
+        <div class="preflight-gates">${gates.map(item => `<span>${esc(item.phase)}: ${esc(item.name.replaceAll("_", " "))}</span>`).join("")}</div>
+      </details>` : ""}
       ${alternatives.length ? `<details><summary>Why not the other routes?</summary>
         <div class="route-alternatives">${alternatives.map(item => {
           if (typeof item === "string") return `<div>${esc(item)}</div>`;

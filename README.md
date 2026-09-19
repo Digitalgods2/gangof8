@@ -167,6 +167,12 @@ typed decision call; the result is cached for submission. Confirm or edit the
 contract before starting. The same versioned contract then follows every
 prompt, build-team package, verifier, repair pass, and final release.
 
+For Planned builds, that preflight also shows the concrete package graph,
+package owners and participation modes, expected model calls, the hard call
+ceiling, and the gates that must pass before delivery. Portfolio audits are
+deterministically decomposed at preview time, so their cost shape is visible
+before any council model is convened.
+
 Preflight also explains its route recommendation. The selector always remains
 under human control:
 
@@ -579,6 +585,10 @@ Environment variables still control ordinary panels and owner eligibility:
   `40`, `0` disables). A goal that reaches it pauses with a per-seat cost
   report; resuming grants another block. Spend shows on each goal card as
   `used/budget calls`.
+- `GANGOF8_PORTFOLIO_MAX_MODEL_CALLS` — absolute ceiling for a read-only
+  portfolio audit (default `24`). The actual per-run ceiling is the lower of
+  this value, the generic goal budget, and the projected baseline plus two
+  repair calls; it is frozen onto the goal before package work begins.
 
 An explicit panel roster chosen in Settings controls ordinary panel sessions;
 it does not remove enabled models from a goal's collaboration resource roster.

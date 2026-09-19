@@ -1607,6 +1607,9 @@ class GangOf8Service:
                 ),
             }
         )
+        execution_preflight = self._execution_preflight(
+            full_text, contract, routing,
+        )
         return {
             "source": source,
             "outcome_contract": contract.model_dump(),
@@ -1619,7 +1622,125 @@ class GangOf8Service:
                 "complexity": routing["complexity"],
                 "risk": routing["risk"],
             },
+            "execution_preflight": execution_preflight,
         }
+
+    def _portfolio_call_projection(
+        self, packages: list[GoalMilestone], *, resource_count: int,
+        participation_mode: str,
+    ) -> dict:
+        """Return an inspectable call projection and a hard portfolio ceiling."""
+        research = sum(
+            1 for package in packages
+            if package.package_id.startswith("portfolio_research_")
+        )
+        resources = max(1, int(resource_count))
+        minimum = research + 2
+        if participation_mode == "full_council":
+            expected = (research * 2) + resources + 3
+        elif participation_mode == "adaptive":
+            expected = (research * 2) + min(resources, 3) + 3
+        else:
+            expected = (research * 2) + 3
+        limits = [value for value in (
+            config.PORTFOLIO_MAX_MODEL_CALLS,
+            config.GOAL_MAX_MODEL_CALLS,
+        ) if value > 0]
+        hard_limit = min(limits) if limits else 0
+        planned = expected + 2
+        ceiling = min(hard_limit, planned) if hard_limit > 0 else planned
+        return {
+            "minimum": minimum,
+            "expected": expected,
+            "ceiling": ceiling,
+            "repair_headroom": max(0, ceiling - expected),
+            "basis": (
+                f"{research} focused evidence dossiers, one {participation_mode} "
+                "report package, deterministic coverage checks, and one "
+                "independent release review"
+            ),
+        }
+
+    def _execution_preflight(
+        self, text: str, contract: OutcomeContract, routing: dict,
+    ) -> dict:
+        """Describe route, package graph, spend bound, and gates read-only."""
+        route = str(routing.get("selected_route") or "focused")
+        result: dict = {
+            "route": route,
+            "packages": [],
+            "package_count": 0,
+            "estimated_model_calls": None,
+            "gates": [
+                {"name": "outcome_contract", "phase": "intake"},
+                {"name": "independent_deliverable_review", "phase": "production"},
+            ],
+        }
+        if route != "build_team":
+            return result
+        established = contract.established_root or extract_established_root(text)
+        if not established:
+            active = self.workspaces.active()
+            established = active.root if active else None
+        mode = self.settings.participation_mode
+        probe = Goal(
+            text=text,
+            outcome_contract=contract.model_dump(),
+            execution_profile="build_team",
+            routing_decision=routing,
+            collaboration_mode="build_team",
+            delivery_mode="final_batch",
+            build_roster=self._default_build_roster(),
+            resource_roster=self._effective_resource_roster(),
+            participation_mode=mode,
+            established_root=established,
+            delivery_root=(contract.delivery_root or extract_delivery_target(text)),
+        )
+        contract_text = execution_text(text, contract.model_dump())
+        packages, rationale = self._portfolio_review_plan(probe, contract_text)
+        if not packages:
+            packages, rationale = self._obvious_single_artifact_plan(
+                probe, contract_text,
+            )
+        result["plan_rationale"] = rationale or (
+            "package graph requires one bounded planner call"
+        )
+        result["packages"] = [
+            {
+                "package_id": package.package_id or f"package_{package.index + 1}",
+                "title": package.title,
+                "owner": package.owner,
+                "depends_on": list(package.depends_on),
+                "outputs": list(package.required_files),
+                "release_files": list(package.release_files),
+                "participation": (
+                    "focused"
+                    if package.package_id.startswith("portfolio_research_")
+                    else mode
+                ),
+            }
+            for package in packages
+        ]
+        result["package_count"] = len(packages)
+        if packages and any(
+            package.package_id.startswith("portfolio_research_")
+            for package in packages
+        ):
+            result["estimated_model_calls"] = self._portfolio_call_projection(
+                packages,
+                resource_count=len(probe.resource_roster),
+                participation_mode=mode,
+            )
+            result["gates"].extend([
+                {"name": "per_folder_evidence_coverage", "phase": "package"},
+                {"name": "complete_ranked_portfolio_coverage", "phase": "assembly"},
+            ])
+        result["gates"].extend([
+            {"name": "deterministic_output_validation", "phase": "release"},
+            {"name": "independent_semantic_verification", "phase": "release"},
+            {"name": "single_batch_approval", "phase": "delivery"},
+        ])
+        return result
 
     def start_task(
         self,
@@ -4764,6 +4885,16 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             )
             if milestones:
                 goal.planned_by = "coordinator:deterministic-portfolio"
+                projection = self._portfolio_call_projection(
+                    milestones,
+                    resource_count=len(goal.resource_roster),
+                    participation_mode=goal.participation_mode,
+                )
+                goal.model_calls_budget = projection["ceiling"]
+                goal.routing_decision = {
+                    **goal.routing_decision,
+                    "portfolio_call_projection": projection,
+                }
                 self._sys_log(
                     "goal_plan_derived",
                     {
@@ -4771,6 +4902,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                         "reason": rationale,
                         "packages": len(milestones),
                         "release_files": list(milestones[-1].release_files),
+                        "model_call_projection": projection,
                     },
                 )
             else:
