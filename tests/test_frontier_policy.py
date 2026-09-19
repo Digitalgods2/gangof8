@@ -15,6 +15,7 @@ from gangof8.models import (
     ReviewStatus,
 )
 from gangof8.service import GangOf8Service
+from gangof8.workbench import OutcomeContract
 
 
 def _code_session() -> Session:
@@ -292,3 +293,98 @@ def test_compile_a_counted_pdf_auto_routes_but_small_asks_do_not():
     )
     assert not goals.should_auto_route("compile a short list of three facts about Paris")
     assert not goals.should_auto_route("generate a haiku")
+
+
+def test_read_only_portfolio_report_does_not_auto_route_as_build():
+    brief = (
+        "Recursively scan every subfolder and evaluate each app. Give its "
+        "purpose, completeness, market, and exact run instructions. Do not "
+        "modify, run, or install anything. Write App_Evaluation_Report.txt. "
+    ) * 12
+    assert not goals.should_auto_route(brief)
+
+
+def test_jev_negative_build_signals_can_veto_auto_build_team(tmp_path, monkeypatch):
+    service = GangOf8Service(
+        data_dir=tmp_path / "data", panel=["claude", "codex"]
+    )
+    text = (
+        "Create a comprehensive report.txt describing the available portfolio "
+        "and its commercial context. " * 40
+    )
+    monkeypatch.setattr(service, "_jev_routing_review", lambda *a, **kw: {
+        "status": "ok", "model": "typesafe/jev-test",
+        "task_type": "research", "task_type_confidence": 0.51,
+        "task_type_probabilities": {"research": 0.59, "content": 0.41},
+        "output_required": 0.98, "parallel_perspectives": 0.45,
+        "decomposable_build": 0.31, "competing_candidates": 0.33,
+        "substantial_build": 0.40, "genuine_ambiguity": 0.1,
+        "elevated_risk": 0.08, "shadow_mode": False,
+    })
+    decision = service._routing_decision(
+        text,
+        OutcomeContract(outcome=text, deliverables=["report.txt"]),
+        "auto",
+        has_attachments=False,
+    )
+    assert decision["selected_route"] != "build_team"
+    build = next(
+        item for item in decision["candidates"]
+        if item["route"] == "build_team"
+    )
+    assert build["eligible"] is False
+
+
+def test_explicit_portfolio_units_override_jev_negative_decomposition(tmp_path, monkeypatch):
+    service = GangOf8Service(
+        data_dir=tmp_path / "data", panel=["claude", "codex"]
+    )
+    text = (
+        "Recursively scan every subfolder. Evaluate each top-level app and "
+        "write App_Evaluation_Report.txt. Do not modify, run, or install it."
+    )
+    monkeypatch.setattr(service, "_jev_routing_review", lambda *a, **kw: {
+        "status": "ok", "model": "typesafe/jev-test",
+        "task_type": "research", "task_type_confidence": 0.51,
+        "task_type_probabilities": {"research": 0.59, "content": 0.41},
+        "output_required": 0.98, "parallel_perspectives": 0.45,
+        "decomposable_build": 0.31, "competing_candidates": 0.33,
+        "substantial_build": 0.40, "genuine_ambiguity": 0.1,
+        "elevated_risk": 0.08, "shadow_mode": False,
+    })
+    decision = service._routing_decision(
+        text,
+        OutcomeContract(
+            outcome=text, deliverables=["App_Evaluation_Report.txt"]
+        ),
+        "auto",
+        has_attachments=False,
+    )
+    assert decision["task_type"] == "research"
+    assert decision["selected_route"] == "build_team"
+
+
+def test_release_review_excludes_delivery_and_response_only_criteria():
+    session = _code_session()
+    session.criteria = [
+        AcceptanceCriterion(criterion_id="R1", text="Ground every claim in source files."),
+        AcceptanceCriterion(
+            criterion_id="R2",
+            text=("Deliverable: Write report.txt in C:\\Users\\me\\Desktop "
+                  "so the user can read it."),
+        ),
+        AcceptanceCriterion(
+            criterion_id="R3", text="Include a ranked executive summary."
+        ),
+        AcceptanceCriterion(
+            criterion_id="R4",
+            text="Once written, reply with its full path and ranked summary.",
+        ),
+    ]
+    assert [(item.criterion_id, item.gate) for item in
+            rounds.canonical_acceptance_criteria(session)] == [
+        ("R1", "semantic"), ("R2", "delivery"),
+        ("R3", "semantic"), ("R4", "response"),
+    ]
+    assert [item.criterion_id for item in
+            rounds.frontier_acceptance_criteria(session)] == ["R1", "R3"]

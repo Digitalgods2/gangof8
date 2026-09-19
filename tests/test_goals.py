@@ -21,6 +21,7 @@ from gangof8.models import (
     ApprovalPolicy,
     Goal,
     GoalMilestone,
+    ProposedAction,
     Role,
     Session,
     SessionStatus,
@@ -407,6 +408,140 @@ def test_build_team_assigns_distinct_enabled_owners(tmp_path):
     normalized, errors = service._normalize_work_packages(packages)
     assert not errors
     assert [p.owner for p in normalized] == ["claude", "codex", "gemini"]
+
+
+def test_portfolio_review_plan_uses_dossiers_then_one_report_owner(tmp_path):
+    source = tmp_path / "portfolio"
+    source.mkdir()
+    for index in range(12):
+        app = source / f"App{index:02d}"
+        app.mkdir()
+        (app / "README.md").write_text(f"# App {index}\n", encoding="utf-8")
+    service = GangOf8Service(
+        data_dir=tmp_path / "data", panel=["claude", "codex", "gemini"]
+    )
+    goal = Goal(
+        text=("Recursively scan every subfolder. Evaluate each app and write "
+              "App_Evaluation_Report.txt."),
+        established_root=str(source),
+        build_roster=["claude", "codex", "gemini"],
+        outcome_contract={"deliverables": ["App_Evaluation_Report.txt"]},
+    )
+    packages, rationale = service._portfolio_review_plan(goal, goal.text)
+    assert rationale.startswith("deterministic portfolio plan")
+    assert len(packages) == 4  # three bounded dossiers plus one final author
+    assert all(
+        package.package_id.startswith("portfolio_research_")
+        for package in packages[:-1]
+    )
+    assert packages[-1].package_id == "portfolio_report"
+    assert packages[-1].release_files == ["App_Evaluation_Report.txt"]
+    assert packages[-1].depends_on == [0, 1, 2]
+    covered = []
+    for package in packages[:-1]:
+        covered.extend(service._portfolio_package_names(package))
+    assert sorted(covered) == [f"App{index:02d}" for index in range(12)]
+
+
+def test_portfolio_coverage_gate_rejects_abbreviated_late_sections(tmp_path):
+    report = tmp_path / "report.txt"
+    report.write_text(
+        "EXECUTIVE SUMMARY\n1. AppA\n2. AppB\n\n"
+        "APP: AppA\nPURPOSE: A\nSTACK: Python\nDEPENDENCIES: none\n"
+        "RUN: python app.py\nAUDIENCE: users\nCOMPLETENESS: MVP\n"
+        "IMPLEMENTED: core\nEVIDENCE: AppA/app.py\nMARKET: niche\n"
+        "DIFFERENTIATION: local\nMONETIZATION: paid\n"
+        "DEVELOPMENT DISTANCE: short\nLEVERAGE: shared\nVERDICT: Expand\n"
+        "NEXT STEPS: ship\n\nAPP: AppB\nVERDICT: Shelve\n\n"
+        "TOP OPPORTUNITIES\nAppA\n",
+        encoding="utf-8",
+    )
+    failures = GangOf8Service._portfolio_report_failures(
+        report, ["AppA", "AppB"], final_report=True,
+    )
+    assert any("AppB: missing PURPOSE" in item for item in failures)
+
+
+def test_identical_repair_is_rejected_before_replacing_stage(tmp_path):
+    service = GangOf8Service(data_dir=tmp_path / "data", panel=["claude"])
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    staged = stage / "report.txt"
+    staged.write_text("unchanged", encoding="utf-8")
+    digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+    goal = Goal(
+        text="write report.txt", status="running", staging_root=str(stage),
+        collaboration_mode="build_team", delivery_mode="final_batch",
+    )
+    service.goals.save(goal)
+    candidate = tmp_path / "candidate.txt"
+    candidate.write_text("unchanged", encoding="utf-8")
+    milestone = GoalMilestone(
+        index=0, package_id="wp_1", title="report", task_text="repair",
+        contract_declared=True, requires_delivery=True,
+        required_files=["report.txt"], accepted_hashes={"report.txt": digest},
+    )
+    session = Session(
+        session_id="s_same", goal_id=goal.goal_id, repair_mode=True,
+        outcome="succeeded",
+        task=Task(task_id="t_same", session_id="s_same", text="repair"),
+        proposed_actions=[ProposedAction(
+            session_id="s_same", kind="write_file", filename="report.txt",
+            status="executed", result_path=str(candidate),
+        )],
+    )
+    accepted, _files, detail = service._goal_acceptance(session, milestone)
+    assert accepted is False
+    assert "byte-identical" in detail
+    assert staged.read_text(encoding="utf-8") == "unchanged"
+
+
+def test_lossy_portfolio_takeover_keeps_complete_baseline(tmp_path):
+    service = GangOf8Service(data_dir=tmp_path / "data", panel=["claude"])
+    labels = (
+        "PURPOSE: useful\nSTACK: Python\nDEPENDENCIES: none\n"
+        "RUN: python app.py\nAUDIENCE: users\nCOMPLETENESS: MVP\n"
+        "IMPLEMENTED: core\nEVIDENCE: app.py\nMARKET: niche\n"
+        "DIFFERENTIATION: local\nMONETIZATION: paid\n"
+        "DEVELOPMENT DISTANCE: short\nLEVERAGE: shared\n"
+        "VERDICT: Expand\nNEXT STEPS: ship\n"
+    )
+    core = (
+        "EXECUTIVE SUMMARY\n1. AppA\n2. AppB\n\n"
+        f"APP: AppA\n{labels}\nAPP: AppB\n{labels}\n"
+        "TOP OPPORTUNITIES\nAppA\n"
+    )
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    staged = stage / "report.txt"
+    staged.write_text(core + ("deep evidence\n" * 300), encoding="utf-8")
+    digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+    goal = Goal(
+        text="evaluate every app", status="running", staging_root=str(stage),
+        collaboration_mode="build_team", delivery_mode="final_batch",
+    )
+    service.goals.save(goal)
+    candidate = tmp_path / "candidate.txt"
+    candidate.write_text(core, encoding="utf-8")
+    milestone = GoalMilestone(
+        index=0, package_id="portfolio_report", title="report", task_text="repair",
+        contract_declared=True, requires_delivery=True,
+        required_files=["report.txt"], accepted_hashes={"report.txt": digest},
+        interface_contract='portfolio-folders:["AppA", "AppB"]',
+    )
+    session = Session(
+        session_id="s_lossy", goal_id=goal.goal_id, repair_mode=True,
+        outcome="succeeded",
+        task=Task(task_id="t_lossy", session_id="s_lossy", text="repair"),
+        proposed_actions=[ProposedAction(
+            session_id="s_lossy", kind="write_file", filename="report.txt",
+            status="executed", result_path=str(candidate),
+        )],
+    )
+    accepted, _files, detail = service._goal_acceptance(session, milestone)
+    assert accepted is False
+    assert "lossy takeover" in detail
+    assert staged.read_text(encoding="utf-8").endswith("deep evidence\n")
 
 
 def test_single_file_goal_infers_only_final_html_when_planner_omits_release(tmp_path):

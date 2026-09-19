@@ -475,6 +475,10 @@ def plan_prompt(goal_text: str, panel: Optional[list[str]] = None,
         f"the author package. Available research seats: {research_roster}. The "
         "resource council still challenges and improves the owner's real source "
         "in parallel; package count limits authorship seams, not participation.\n"
+        "- EXCEPTION: an explicit portfolio audit of each/every top-level app or "
+        "folder may use several disjoint DATA-ONLY research dossiers followed "
+        "by one report author. Each folder belongs to exactly one dossier; only "
+        "the final package may author or RELEASE the report.\n"
         "- Multi-artifact deliverables get at most one package per natural "
         "artifact boundary, and fewer whenever files are tightly coupled — "
         "files that share a runtime contract belong to ONE owner.\n"
@@ -635,6 +639,24 @@ def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
     text = (goal_text or "").strip()
     low = text.lower()
     if not text or low.startswith("/goal") or not requires_delivery_contract(text):
+        return False
+    # A long read-only audit can name a report file without becoming a
+    # multi-surface build.  Its complexity belongs in research/council routing;
+    # treating character count plus "write" as implementation created one huge
+    # package and spent a full build-team budget on a portfolio review.
+    analysis_report = bool(
+        re.search(
+            r"\b(?:review|evaluate|assess|audit|inspect|analy[sz]e|compare)\b",
+            low,
+        )
+        and re.search(r"\b[\w-]+\.(?:txt|md|rst|csv)\b", low)
+        and not re.search(
+            r"\b(?:implement|refactor|rewrite|patch|fix\s+(?:the|a)|"
+            r"scaffold|migrate|port)\b",
+            low,
+        )
+    )
+    if analysis_report:
         return False
     # "compile/produce/generate/assemble" are how people ask for documents: the
     # operator's own Escoffier brief ("compile a pdf of ... recipes") never

@@ -159,12 +159,13 @@ authoring policy; genuine destructive directives remain governed actions.
 
 ### Outcome contracts and execution profiles
 
-The dashboard now performs a deterministic preflight before spending a model
-call. It turns the prompt into an editable **Outcome Contract**: the intended
-outcome, concrete deliverables, acceptance criteria, constraints, exclusions,
-paths, task class, risk, and bounded budget. Confirm or edit that contract
-before starting. The same versioned contract then follows every prompt,
-build-team package, verifier, repair pass, and final release.
+The dashboard performs a bounded preflight before convening the council. It
+turns the prompt into an editable **Outcome Contract**: the intended outcome,
+concrete deliverables, acceptance criteria, constraints, exclusions, paths,
+task class, risk, and bounded budget. With JEV enabled, Auto routing may add one
+typed decision call; the result is cached for submission. Confirm or edit the
+contract before starting. The same versioned contract then follows every
+prompt, build-team package, verifier, repair pass, and final release.
 
 Preflight also explains its route recommendation. The selector always remains
 under human control:
@@ -615,6 +616,19 @@ key is present:
 - `qwen`
 - `kimi`
 
+The same OpenRouter key can enable **JEV intake routing**. JEV is not a fifth
+OpenRouter seat and never joins the council. On an `Auto` run it evaluates a
+small set of typed questions about the requested outcome before the route is
+frozen, then Python combines those probabilities with attachments, explicit
+operator choices, risk rules, and historical evaluations. If JEV is disabled,
+unavailable, unconfident, or in shadow mode, the deterministic router remains
+authoritative. JEV signals work in both directions: high build signals may
+promote an expensive route, while an informational task type combined with low
+substantial/decomposable scores can make `build_team` ineligible. Explicit
+repeated units such as "evaluate every top-level app" remain deterministic
+decomposition evidence for bounded portfolio packages. Settings can pin the
+JEV version or run it in shadow-only mode.
+
 The default CLI role mapping is:
 
 | Role | Default seat |
@@ -714,6 +728,13 @@ rather than trusting a label: a package qualifies only when every output is a
 data file and none of them is released, so a staged markup fragment is still
 rejected as authorship.
 
+Portfolio audits are the explicit exception to the usual one-research-package
+cap. Top-level folders are divided into disjoint evidence dossiers (roughly five
+apps each), those dossiers run in focused mode, and one owner authors the final
+report from every accepted dossier. A deterministic coverage gate requires an
+evidence-backed record and ranked-summary entry for every folder before a
+frontier verifier is called.
+
 ## Timeouts, failures, and recovery
 
 Every provider call now has an absolute ceiling as well as live progress and
@@ -745,6 +766,12 @@ Gang of 8 handles failures as follows:
   labelled `NON-BLOCKING`, cosmetic, or listed under a passing verdict never
   send a verified release back, and blocking findings reach the owner's retry
   instructions word for word;
+- acceptance criteria are phase-aware: staged semantic content is reviewed
+  before release, destination existence is checked by the promotion
+  transaction, and response requirements are fulfilled only after promotion;
+- a repair that reproduces byte-identical output is rejected before another
+  verifier call. A portfolio takeover that drops more than 30% of a complete
+  accepted report is likewise rejected while the stronger baseline is retained;
 - an explicitly configured hard deadline is reported as installation policy,
   never inferred merely from elapsed time;
 - outside build-team packages, a frontier tournament author returning a stub or
@@ -1052,7 +1079,7 @@ running.
 |---|---|
 | `GET /health` | Process health, version, and active backend |
 | `GET /diagnostics` | Redacted runtime and seat diagnostics |
-| `POST /tasks/preview` | Infer an editable Outcome Contract and explain the route before any model call |
+| `POST /tasks/preview` | Infer an editable Outcome Contract and explain the route before council work; Auto may consult JEV |
 | `POST /tasks` | Submit a reviewed contract with `auto`, `focused`, `council`, or `build_team`; response `kind` is `session` or `goal` |
 | `POST /uploads` | Store a base64 attachment and return its upload ID |
 | `GET /sessions` | List sessions |
@@ -1251,6 +1278,13 @@ Common environment variables:
 | `GANGOF8_FRONTIER_VERIFY_ATTEMPTS` | Reviewer protocol-attempt ceiling; a valid PASS/FAIL is never repeated unchanged | `2` |
 | `GANGOF8_OPENROUTER_OUTPUT_STALL_TIMEOUT` | Cut off an OpenRouter call that has produced no token for this long. Measures silence, not duration, so a productive stream is never interrupted; `0` disables | `180` |
 | `GANGOF8_OPENROUTER_HARD_TIMEOUT` | Absolute hard deadline for streaming OpenRouter calls; `0` disables | `900` |
+| `GANGOF8_JEV_ENDPOINT` | OpenRouter typed Decisions endpoint used only during Auto intake routing | `https://openrouter.ai/api/alpha/decisions` |
+| `GANGOF8_JEV_MODEL` | Version-pinned JEV routing model | `typesafe/jev-1.13` |
+| `GANGOF8_JEV_TIMEOUT` | Hard deadline for the intake decision call | `10` |
+| `GANGOF8_JEV_CONFIDENCE_THRESHOLD` | Minimum Choice/probability confidence before JEV may revise task type | `0.55` |
+| `GANGOF8_JEV_CACHE_TTL` | Seconds a matching preview/submission decision is reused | `300` |
+| `GANGOF8_JEV_STATE_MAX_CHARS` | Maximum bounded intake-state size sent to JEV | `60000` |
+| `GANGOF8_GOAL_WORKSPACE_ROOT` | Neutral fallback staging root when a goal's source contains Gang of 8's data directory | OS-local GangOf8 data folder |
 | `GANGOF8_BUFFERED_CALL_HARD_TIMEOUT` | Absolute hard deadline for buffered CLI calls | `900` |
 | `GANGOF8_OPENROUTER_OPERATOR_CHECKIN_SECONDS` | Legacy alias for the model check-in interval | `300` |
 | `GANGOF8_CODIFIER_TIMEOUT` | Optional narrower finishing-pass deadline; `0` uses the global call ceiling | `0` |
@@ -1288,6 +1322,7 @@ Common environment variables:
 | `GANGOF8_MAX_SKILL_REQUESTS` | File/folder/web reads a seat may request per turn (they ride in the same model call; a seat gets up to 6 turns) | `16` |
 | `GANGOF8_LIST_DIR_MAX_ENTRIES`, `GANGOF8_LIST_DIR_MAX_CHARS` | Size of one folder listing returned to a seat | `1000`, `12000` |
 | `GANGOF8_OVERVIEW_TREE_MAX_CHARS`, `GANGOF8_OVERVIEW_MAX_CHARS` | Folder map, and the whole up-front overview, shown to every seat when a task names a folder | `8000`, `19500` |
+| `GANGOF8_PORTFOLIO_OVERVIEW_MAX_CHARS` | Evidence-map limit for reviews spanning several top-level apps | `45000` |
 | `GANGOF8_REVISION_SOURCE_MAX_CHARS` | Source bytes shown to a follow-up revision | see `config.py` |
 | `GANGOF8_CLI_SCRATCH_MAX_AGE_HOURS` | Age at which local CLI seat scratch is swept | see `config.py` |
 | `GANGOF8_UNGOVERNED_ORPHAN_KEEP` | Ungoverned CLI writes retained for inspection | see `config.py` |

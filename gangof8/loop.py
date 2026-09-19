@@ -1706,6 +1706,105 @@ _OVERVIEW_CORE_HINTS = (
 )
 
 
+def _portfolio_evidence_overview(root: Path) -> str:
+    """Guarantee bounded first-party evidence for every top-level project.
+
+    A generic tree cap is appropriate for one repository but not for a folder
+    containing many apps. One early virtualenv previously consumed the whole
+    inventory, after which the author guessed verdicts for unseen projects.
+    This index names concrete README/manifest/entry-point paths for every app
+    and includes small excerpts so none can disappear behind traversal order.
+    """
+    try:
+        apps = sorted(
+            (
+                path for path in root.iterdir()
+                if path.is_dir() and not path.is_symlink()
+                and not skills.is_ignored_path((path.name,))
+            ),
+            key=lambda path: path.name.casefold(),
+        )
+    except OSError:
+        return ""
+    if not 4 <= len(apps) <= 100:
+        return ""
+
+    manifest_names = {
+        "package.json", "pyproject.toml", "requirements.txt", "go.mod",
+        "cargo.toml", "wails.json", "pom.xml", "build.gradle",
+        "build.gradle.kts", "composer.json",
+    }
+    entry_paths = tuple(dict.fromkeys(_OVERVIEW_ENTRY_FILES + (
+        "main.ts", "main.js", "index.ts", "index.html", "src/main.ts",
+        "src/main.js", "src/app.py", "cmd/app/main.go",
+    )))
+    index_lines: list[str] = []
+    excerpt_blocks: list[str] = []
+    for app in apps:
+        try:
+            direct = sorted(
+                (path for path in app.iterdir() if path.is_file()),
+                key=lambda path: path.name.casefold(),
+            )
+        except OSError:
+            direct = []
+        readme = next(
+            (path for path in direct if path.name.casefold().startswith("readme")),
+            None,
+        )
+        manifest = next(
+            (path for path in direct if path.name.casefold() in manifest_names),
+            None,
+        )
+        entry = next(
+            (candidate for name in entry_paths
+             if (candidate := app / name).is_file()),
+            None,
+        )
+        if entry is None:
+            entry = next(
+                (path for path in direct
+                 if path.suffix.casefold() in _OVERVIEW_CODE_EXTS),
+                None,
+            )
+        selected = list(dict.fromkeys(
+            path for path in (readme, manifest, entry) if path is not None
+        ))
+        relative = [path.relative_to(root).as_posix() for path in selected]
+        index_lines.append(
+            f"- {app.name}: "
+            + (", ".join(relative) if relative else "NO SHALLOW EVIDENCE; list this folder")
+        )
+        snippets: list[str] = []
+        for path in selected[:3]:
+            try:
+                body = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            compact = " ".join(body[:1200].split())[:360]
+            if compact:
+                snippets.append(
+                    f"{path.relative_to(root).as_posix()}: {compact}"
+                )
+        excerpt_blocks.append(
+            f"APP {app.name}\n" + (
+                "\n".join(snippets) if snippets else
+                "No readable shallow evidence was found; inspect this folder explicitly."
+            )
+        )
+    return (
+        "MULTI-PROJECT EVIDENCE MAP (all top-level folders):\n"
+        "A verdict or ranking is forbidden until it is grounded in files from "
+        "that app. Read the listed README/manifest and entry point when present; "
+        "if evidence is absent or insufficient, use SKILL: list_dir <app> and "
+        "SKILL: read_file <path>. Never infer purpose or quality from a folder "
+        "name, and never call an app inspected merely because it appears here.\n"
+        + "\n".join(index_lines)
+        + "\n\nBOUNDED FIRST-PARTY EXCERPTS:\n"
+        + "\n\n".join(excerpt_blocks)
+    )[:config.PORTFOLIO_OVERVIEW_MAX_CHARS]
+
+
 def _read_established(session: Session, data_dir, name: str) -> str:
     try:
         return skills.HANDLERS["read_file"](
@@ -1776,9 +1875,10 @@ def _task_named_paths(session: Session) -> list[Path]:
         return []
     task_text = session.task.text or ""
     out: list[Path] = []
-    for p in sorted(root.rglob("*")):
+    for p in skills.iter_visible_files(root):
         rel = p.relative_to(root)
-        if any(part in _OVERVIEW_SKIP_DIRS for part in rel.parts):
+        if (skills.is_ignored_path(rel.parts)
+                or any(part.casefold() in _OVERVIEW_SKIP_DIRS for part in rel.parts)):
             continue
         if p.is_file() and p.name and p.name in task_text:
             out.append(p)
@@ -1894,6 +1994,9 @@ def _established_overview(session: Session, data_dir) -> str:
     if not root.is_dir():
         return ""
     parts: list[str] = []
+    portfolio = _portfolio_evidence_overview(root)
+    if portfolio:
+        parts.append(portfolio)
 
     # 1. directory tree
     try:
@@ -1955,9 +2058,10 @@ def _established_overview(session: Session, data_dir) -> str:
         if p.is_file():
             picked.append(p)
     candidates: list[tuple[int, Path]] = []
-    for p in root.rglob("*"):
+    for p in skills.iter_visible_files(root):
         rel = p.relative_to(root)
-        if any(part in _OVERVIEW_SKIP_DIRS for part in rel.parts):
+        if (skills.is_ignored_path(rel.parts)
+                or any(part.casefold() in _OVERVIEW_SKIP_DIRS for part in rel.parts)):
             continue
         if p in named:  # already read in full as task-named source
             continue
@@ -2034,7 +2138,11 @@ def _established_overview(session: Session, data_dir) -> str:
     # their endings again with the generic project-overview cap.
     if cls and cls.match_source:
         return overview + directive
-    return overview[:config.OVERVIEW_MAX_CHARS] + directive
+    limit = (
+        config.PORTFOLIO_OVERVIEW_MAX_CHARS
+        if portfolio else config.OVERVIEW_MAX_CHARS
+    )
+    return overview[:limit] + directive
 
 
 def _conversation_overview(session: Session) -> str:

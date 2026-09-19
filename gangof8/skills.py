@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections import deque
 from importlib import metadata
 from pathlib import Path
 from typing import Callable, Optional
@@ -45,8 +46,54 @@ from . import validation
 _SEARCH_SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env",
     "__pycache__", ".mypy_cache", ".pytest_cache", "dist", "build",
-    ".idea", ".vscode", ".next", "target",
+    ".idea", ".vscode", ".next", "target", "site-packages", "vendor",
+    "third_party", ".tox", ".nox", ".cache", "htmlcov", "coverage",
+    "out", "output", ".ruff_cache", "__pypackages__",
+    ".gangof8-research",
 }
+
+
+def is_ignored_path(parts) -> bool:
+    """Return whether components identify dependencies or generated material."""
+    for raw in parts:
+        name = str(raw).strip().casefold()
+        if name in _SEARCH_SKIP_DIRS:
+            return True
+        # App-specific virtualenv names such as lottery_env and tool-env must
+        # be pruned too; exact `venv` checks let them consume whole inventories.
+        if name.endswith(("_env", "-env")):
+            return True
+        if name.startswith((".venv-", ".venv_", "venv-", "venv_")):
+            return True
+        if name.startswith((".pytest_", ".pytest-")) or name.endswith(".egg-info"):
+            return True
+    return False
+
+
+def iter_visible_files(root: Path):
+    """Yield first-party files while pruning ignored trees before descent."""
+    root = Path(root)
+    for current, directory_names, file_names in os.walk(root):
+        current_path = Path(current)
+        try:
+            current_rel = current_path.relative_to(root)
+        except ValueError:
+            continue
+        directory_names[:] = sorted(
+            (
+                name for name in directory_names
+                if not is_ignored_path((*current_rel.parts, name))
+                and not (current_path / name).is_symlink()
+            ),
+            key=str.casefold,
+        )
+        for name in sorted(file_names, key=str.casefold):
+            rel = current_rel / name
+            if is_ignored_path(rel.parts):
+                continue
+            path = current_path / name
+            if not path.is_symlink() and path.is_file():
+                yield path
 
 
 class Skill(BaseModel):
@@ -1597,29 +1644,36 @@ def _list_dir(session: Session, action: ProposedAction, data_dir: Path) -> str:
     # being crowded out by deeply-nested files.
     entries: list[str] = []
     truncated = False
-    everything = sorted(
-        target.rglob("*"),
-        key=lambda p: (len(p.relative_to(target).parts),
-                       p.relative_to(target).as_posix().lower()),
-    )
-    for p in everything:
-        rel_parts = p.relative_to(target).parts
-        if any(part in _SEARCH_SKIP_DIRS for part in rel_parts):
+    pending = deque([(target, 0)])
+    while pending and len(entries) < config.LIST_DIR_MAX_ENTRIES:
+        directory, depth = pending.popleft()
+        try:
+            children = sorted(
+                directory.iterdir(),
+                key=lambda p: (not p.is_dir(), p.name.casefold()),
+            )
+        except OSError:
             continue
-        if len(rel_parts) > config.LIST_DIR_MAX_DEPTH:
-            continue
-        if len(entries) >= config.LIST_DIR_MAX_ENTRIES:
-            truncated = True
-            break
-        rel = p.relative_to(target).as_posix()
-        if p.is_dir():
-            entries.append(f"  {rel}/")
-        else:
-            try:
-                size = _fmt_size(p.stat().st_size)
-            except OSError:
-                size = "?"
-            entries.append(f"  {rel}  ({size})")
+        for p in children:
+            rel_parts = p.relative_to(target).parts
+            if is_ignored_path(rel_parts):
+                continue
+            if len(entries) >= config.LIST_DIR_MAX_ENTRIES:
+                truncated = True
+                break
+            rel = p.relative_to(target).as_posix()
+            if p.is_dir():
+                entries.append(f"  {rel}/")
+                if depth + 1 < config.LIST_DIR_MAX_DEPTH:
+                    pending.append((p, depth + 1))
+            else:
+                try:
+                    size = _fmt_size(p.stat().st_size)
+                except OSError:
+                    size = "?"
+                entries.append(f"  {rel}  ({size})")
+    if pending:
+        truncated = True
 
     label = target.name or "project"
     if not entries:
@@ -1644,11 +1698,7 @@ def _search_project(session: Session, action: ProposedAction, data_dir: Path) ->
     name_hits: list[str] = []
     matches: list[str] = []
     scanned = 0
-    for p in sorted(root.rglob("*")):
-        if any(part in _SEARCH_SKIP_DIRS for part in p.relative_to(root).parts):
-            continue
-        if not p.is_file():
-            continue
+    for p in iter_visible_files(root):
         rel = p.relative_to(root).as_posix()
         if q in rel.lower():
             name_hits.append(rel)

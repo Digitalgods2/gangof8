@@ -178,6 +178,19 @@ def test_attached_arcade_repair_is_code_not_action():
 
     assert cls.task_type == TaskType.code
     assert cls.produces_output is True
+
+
+def test_read_only_portfolio_report_is_research_not_action():
+    """A prohibited install/run must not be read as requested execution."""
+    cls = classify(
+        "Recursively scan every subfolder. Evaluate each app and explain how "
+        "to run it from its README and manifests. Don't modify, run, or install "
+        "anything. Write the findings to App_Evaluation_Report.txt."
+    )
+    assert cls.task_type == TaskType.research
+    assert cls.produces_output is True
+    assert cls.tools_allowed is True
+    assert cls.risk.value == "none"
     assert cls.tools_allowed is True
     assert cls.needs_design is True
     assert cls.risk.value == "none"

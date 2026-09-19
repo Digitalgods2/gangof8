@@ -55,6 +55,9 @@
       "qwen": "qwen/qwen3.7-plus",
       "kimi": "moonshotai/kimi-k2.7-code"
     },
+    "jev_enabled": true,
+    "jev_model": "typesafe/jev-1.13",
+    "jev_shadow_mode": false,
     "budgets": {},
     "risk_boundary": "low",
     "composer": {

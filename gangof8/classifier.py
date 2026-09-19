@@ -12,6 +12,28 @@ ACTION_WORDS = [
     "delete", "remove", "send", "email", "post", "publish", "buy",
     "purchase", "pay", "spend", "deploy", "install", "upload", "message",
 ]
+
+_NEGATED_ACTION_CLAUSE = re.compile(
+    r"\b(?:do\s+not|don't|never|must\s+not|without)\b[^.!?;\r\n]{0,160}",
+    re.IGNORECASE,
+)
+_INFORMATIONAL_EXECUTION = re.compile(
+    r"\b(?:how\s+to\s+(?:execute|run|install|launch)|"
+    r"(?:execute|run|install|launch)(?:ning)?\s+"
+    r"(?:command|commands|instruction|instructions|method|steps?))\b"
+    r"[^.!?;\r\n]{0,80}",
+    re.IGNORECASE,
+)
+
+
+def _affirmative_directive(text: str) -> str:
+    """Remove prohibition clauses before detecting requested side effects.
+
+    "Don't modify, run, or install anything" describes the safety boundary of
+    a read-only review.  Treating the word ``install`` as an requested action
+    routed that review into an expensive build workflow.
+    """
+    return _NEGATED_ACTION_CLAUSE.sub(" ", text or "")
 CODE_WORDS = [
     "code", "script", "function", "implement", "refactor", "compile",
     "program", "bug", "fix", "build", "app", "application", "api",
@@ -254,13 +276,16 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     lower = text.lower()
     directive_text = text.split(_ATTACHMENTS_MARKER, 1)[0]
     directive_lower = directive_text.lower()
+    affirmative_lower = _INFORMATIONAL_EXECUTION.sub(
+        " ", _affirmative_directive(directive_text)
+    ).lower()
     notes: list[str] = []
 
     # Side-effect intent must come from the user's directive, never tokens that
     # merely occur inside an attached implementation. An attached code file
     # paired with a revision/delivery verb is explicitly coding work even if
     # the directive also says to remove a bug or obsolete handler.
-    action = _any(ACTION_WORDS, directive_lower)
+    action = _any(ACTION_WORDS, affirmative_lower)
     attached_code = bool(_ATTACHED_CODE_FILE.search(text))
     attachment_revision = attached_code and _any(
         _CODE_REVISION_WORDS, directive_lower
@@ -285,7 +310,7 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
         or bool(_FILE_ARTIFACT.search(text))
         or attached_code
     )
-    execs = _any(EXEC_WORDS, directive_lower)
+    execs = _any(EXEC_WORDS, affirmative_lower)
     design = _any(DESIGN_WORDS, lower)
     research = _any(RESEARCH_WORDS, lower)
     content = _any(CONTENT_WORDS, lower)
@@ -328,6 +353,22 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
         task_type = TaskType.research
         notes.append("analysis/examination intent (no create/modify verb) — "
                      "treated as research; produces no files")
+
+    # A source audit that writes its findings to report.txt is still research.
+    # The document is a persistence requirement, not evidence that the user
+    # wants software authored or an external action performed.
+    analysis_document = bool(
+        analysis
+        and content
+        and _DOC_ARTIFACT.search(directive_text)
+        and not _any(MODIFY_WORDS, affirmative_lower)
+    )
+    if analysis_document:
+        task_type = TaskType.research
+        notes.append(
+            "analysis/review producing a prose report - treated as research "
+            "with a persisted artifact"
+        )
 
     # Content override: a WRITING task ("write the story, save it as Benny's
     # Ride.txt") is CONTENT even though the .txt artifact tripped the code rule
@@ -397,7 +438,11 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     notes.append(f"risk: {risk.value}")
 
     # Any output-producing task may propose artifacts (promote stays gated).
-    tools_allowed = task_type in (TaskType.action, TaskType.code, TaskType.content, TaskType.design)
+    produces_output = (
+        task_type in (TaskType.code, TaskType.content, TaskType.design, TaskType.action)
+        or analysis_document
+    )
+    tools_allowed = produces_output
     # Informational only: shown in the UI, but the loop no longer pauses on it —
     # the one hard gate is the promote approval at delivery time.
     human_approval_required = risk_gt(risk, config.RISK_BOUNDARY)
@@ -411,7 +456,6 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
         TaskType.question, TaskType.research, TaskType.design, TaskType.content, TaskType.code
     )
     needs_design = task_type in (TaskType.design, TaskType.code)
-    produces_output = task_type in (TaskType.code, TaskType.content, TaskType.design, TaskType.action)
     quality_matters = complexity != Complexity.trivial or risk != Risk.none
     needs_governance = action or risk_gt(risk, Risk.low) or _any(GOVERNANCE_WORDS, lower)
     greenfield = task_type == TaskType.code and _any(GREENFIELD_WORDS, lower)

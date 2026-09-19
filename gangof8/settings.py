@@ -56,6 +56,12 @@ class Settings(BaseModel):
     # the built-in default from config.OPENROUTER_SEATS. Edit when the catalog
     # changes a slug.
     openrouter_models: dict[str, str] = {}
+    # Fast typed intake/routing coprocessor.  This uses the OpenRouter key but
+    # is never registered as a council seat.  Shadow mode records its judgment
+    # without allowing it to alter the deterministic route.
+    jev_enabled: bool = True
+    jev_model: str = Field(default_factory=lambda: config.JEV_MODEL)
+    jev_shadow_mode: bool = False
     # Explicit panel roster (seat names that contribute every round). Empty ⇒
     # derive per backend: the installed CLI agents plus enabled+keyed
     # OpenRouter seats.
@@ -113,6 +119,9 @@ PORTABLE_SETTINGS_FIELDS = (
     "cli_enabled",
     "openrouter_enabled",
     "openrouter_models",
+    "jev_enabled",
+    "jev_model",
+    "jev_shadow_mode",
     "budgets",
     "risk_boundary",
     "composer",

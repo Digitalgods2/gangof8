@@ -233,7 +233,8 @@ def submit_task(body: TaskIn) -> dict:
 @app.post("/tasks/preview")
 def preview_task(body: TaskPreviewIn) -> dict:
     """Infer an editable outcome contract and show the routing decision before
-    any model call or side effect occurs."""
+    any council call or side effect occurs. Auto routing may consult the JEV
+    decision coprocessor when enabled; the result is cached for submission."""
     try:
         return service.preview_task(
             body.text,

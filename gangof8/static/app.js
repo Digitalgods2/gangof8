@@ -780,6 +780,7 @@ function _routeReview(preview, selectedProfile) {
   const reason = route.reason || route.rationale || route.explanation
     || preview?.rationale || "Matched to the task's scope, risk, and expected deliverables.";
   const alternatives = Array.isArray(route.alternatives) ? route.alternatives : [];
+  const jev = route.jev;
   return `
     <div class="route-review">
       <div class="route-kicker">Recommended execution</div>
@@ -788,6 +789,7 @@ function _routeReview(preview, selectedProfile) {
           ? `<button class="ghost route-use" type="button" onclick="useRecommendedProfile('${escAttr(recommended)}')">Use recommendation</button>` : ""}
       </div>
       <div class="route-reason">${esc(reason)}</div>
+      ${jev ? `<div class="sub">JEV intake: ${esc(jev.model || "decision model")} · ${jev.cached ? "cached · " : ""}${jev.applied ? "applied" : "shadow only"} · ${esc(String(jev.duration_ms || 0))} ms</div>` : ""}
       ${alternatives.length ? `<details><summary>Why not the other routes?</summary>
         <div class="route-alternatives">${alternatives.map(item => {
           if (typeof item === "string") return `<div>${esc(item)}</div>`;
@@ -3076,6 +3078,7 @@ const TIPS = {
   cli_models: "The local CLI seats (claude, codex, gemini) and the exact model each one runs. Leave '(CLI default)' to inherit that CLI's own configured model, or pin one from the live catalog. Unchecking a seat drops it from the council and redistributes its roles across every remaining enabled seat.",
   gemini_key: "Optional. With a key the gemini seat runs through Google's SDK (faster and more reliable on Windows than the headless CLI), the gemini dropdown switches to Google's own model list, image vision works, and web_search gains Google Search grounding. Stored locally in data/secrets.json (gitignored) — never sent anywhere but Google.",
   openrouter_key: "Needed only for the pay-per-token OpenRouter seats below. Stored locally in data/secrets.json (gitignored); an OPENROUTER_API_KEY environment variable always wins over the stored value.",
+  jev: "A fast typed decision model used only before an Auto run starts. It helps classify the requested outcome and choose Focused, Council, Best-of-N, or Planned build. It never joins the council, writes content, authorizes actions, or weakens governance.",
   openrouter_models: "Extra panel seats that run through OpenRouter, one per VENDOR (DeepSeek, z.ai, Alibaba/Qwen, Moonshot/Kimi). Each offers that vendor's live models in a dropdown — 👁 vision, 🧠 reasoning, 🔧 tools/coding, newest first — or pick 'custom slug…' to paste an exact id. Enable a seat and it joins every panel round and becomes selectable in Role mapping. Billed per token by OpenRouter.",
   governance: "Safety and composer tunables: the risk gate that pauses risky tasks for your approval, plus how the final answer is composed and how much budget the critic gets.",
   ui_prefs: "Dashboard-only preferences — they change what you see, never how the council deliberates.",
@@ -3386,6 +3389,18 @@ function renderSettings(s, seats) {
       <div class="sub">Each vendor offers its live models (👁 vision · 🧠 reasoning · 🔧 tools/coding, newest first) — pick one, or choose <b>custom slug…</b> to paste an exact id from openrouter.ai/models. Enabled seats join every panel round and are selectable in Role mapping. Billed by OpenRouter; data_collection = "deny".</div>
     </div>
 
+    <div class="sset s-jev">
+      <label>JEV intake routing ${tip("jev")}</label>
+      <div class="field">${lbl("Enable coprocessor", "jev")}
+        <input type="checkbox" id="set_jev_enabled" ${s.jev_enabled ? "checked" : ""}></div>
+      <div class="field">${lbl("Model", "jev")}
+        <input type="text" id="set_jev_model" class="mono" spellcheck="false"
+               value="${escAttr(s.jev_model || "typesafe/jev-1.13")}" placeholder="typesafe/jev-1.13"></div>
+      <div class="field">${lbl("Shadow only", "jev")}
+        <input type="checkbox" id="set_jev_shadow" ${s.jev_shadow_mode ? "checked" : ""}></div>
+      <div class="sub">Uses the OpenRouter key above and runs only for Auto routing. JEV returns typed probabilities; Python remains in control. Shadow mode records the result without changing the route. JEV is not a council seat.</div>
+    </div>
+
     <div class="sset s-panelroster">
       <label>Panel roster ${tip("panel_roster")}</label>
       <div class="field" style="flex-wrap:wrap;gap:10px">
@@ -3625,6 +3640,9 @@ async function saveSettings() {
     role_models,
     openrouter_enabled,
     openrouter_models,
+    jev_enabled: document.getElementById("set_jev_enabled").checked,
+    jev_model: document.getElementById("set_jev_model").value.trim() || "typesafe/jev-1.13",
+    jev_shadow_mode: document.getElementById("set_jev_shadow").checked,
     cli_models,
     cli_enabled,
     cli_timeouts: {},

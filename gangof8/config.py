@@ -30,6 +30,13 @@ def _default_sandbox_root() -> Path:
 # The ephemeral per-session sandbox lives here — NEVER under DATA_DIR or any
 # project folder. Each session gets its own subdir (executor.artifacts_dir).
 SANDBOX_ROOT = Path(os.environ.get("GANGOF8_SANDBOX", str(_default_sandbox_root())))
+# Goal workspaces normally remain beside DATA_DIR so portable/test installs are
+# self-contained. When a goal's established source contains DATA_DIR, service
+# falls back here instead of recursively staging a project inside itself.
+GOAL_WORKSPACE_ROOT = Path(os.environ.get(
+    "GANGOF8_GOAL_WORKSPACE_ROOT",
+    str(_default_sandbox_root().parent / "goal-workspaces"),
+))
 # Sandbox folders are scratch, but pile up (one per session, forever). A sweep at
 # each session start keeps this many most-recent NON-active sandboxes (so recent
 # runs can still be opened/inspected) plus every still-active/paused one, and
@@ -303,6 +310,18 @@ CLI_MODEL_CATALOG: dict[str, list[str]] = {
 # OPENROUTER_API_KEY. Mixed freely with the local CLI agents in the role map.
 OPENROUTER_ENDPOINT = os.environ.get("GANGOF8_OPENROUTER_ENDPOINT", "https://openrouter.ai/api/v1")
 OPENROUTER_DATA_COLLECTION = os.environ.get("GANGOF8_OPENROUTER_DATA", "deny")  # deny | allow
+
+# JEV is a typed decision model used only by intake.  It is not a council seat
+# and therefore does not belong in OPENROUTER_SEATS or the AgentRegistry.
+JEV_ENDPOINT = os.environ.get(
+    "GANGOF8_JEV_ENDPOINT", "https://openrouter.ai/api/alpha/decisions")
+JEV_MODEL = os.environ.get("GANGOF8_JEV_MODEL", "typesafe/jev-1.13")
+JEV_TIMEOUT = max(1, int(os.environ.get("GANGOF8_JEV_TIMEOUT", "10")))
+JEV_CONFIDENCE_THRESHOLD = min(1.0, max(0.0, float(
+    os.environ.get("GANGOF8_JEV_CONFIDENCE_THRESHOLD", "0.55"))))
+JEV_CACHE_TTL = max(0, int(os.environ.get("GANGOF8_JEV_CACHE_TTL", "300")))
+JEV_STATE_MAX_CHARS = max(4000, int(
+    os.environ.get("GANGOF8_JEV_STATE_MAX_CHARS", "60000")))
 # Each seat is a generic VENDOR (label) + its OpenRouter namespace prefix
 # (vendor) + a default model_slug. The Settings UI offers that vendor's live
 # models (with capability badges) in a dropdown, plus a custom-slug field.
@@ -654,6 +673,11 @@ OVERVIEW_TREE_MAX_CHARS = int(os.environ.get("GANGOF8_OVERVIEW_TREE_MAX_CHARS", 
 # The whole overview (tree + READMEs/manifests + source digests). Grown by the
 # same 5500 chars as the tree so the larger tree does not crowd out the READMEs.
 OVERVIEW_MAX_CHARS = int(os.environ.get("GANGOF8_OVERVIEW_MAX_CHARS", "19500"))
+# Multi-project reviews need at least one concrete evidence path for every app.
+# This larger bound applies only when several top-level project folders exist.
+PORTFOLIO_OVERVIEW_MAX_CHARS = int(os.environ.get(
+    "GANGOF8_PORTFOLIO_OVERVIEW_MAX_CHARS", "45000"
+))
 
 # Web access: the coordinator reaches the internet for the council (web_search /
 # web_fetch skills). Read-only, no side effects on the host. NOTE: queries/URLs

@@ -1476,10 +1476,34 @@ def acceptance_requirements(task: str) -> list[str]:
     return out or [(task or "deliver the requested implementation").strip()[:500]]
 
 
+def acceptance_criterion_gate(text: str) -> str:
+    """Classify when a definition-of-done item can truthfully be checked."""
+    value = re.sub(r"\s+", " ", text or "").strip().casefold()
+    if (
+        re.search(r"\b(?:reply|respond|response)\b", value)
+        and any(marker in value for marker in (
+            "full path", "file path", "ranked summary", "tell the user",
+        ))
+    ):
+        return "response"
+    if (
+        ("deliverable:" in value or "full path" in value)
+        and re.search(r"\b(?:write|save|deliver|release|place|copy)\b", value)
+        and re.search(r"\b[\w-]+\.[a-z0-9]{1,8}\b", value)
+    ):
+        return "delivery"
+    return "semantic"
+
+
 def canonical_acceptance_criteria(session: Session) -> list[AcceptanceCriterion]:
     """Freeze one checklist for both the reviewer prompt and enforcement."""
     if session.criteria:
-        return list(session.criteria)
+        normalized = [
+            item.model_copy(update={"gate": acceptance_criterion_gate(item.text)})
+            for item in session.criteria
+        ]
+        session.criteria = normalized
+        return list(normalized)
     contract_items = []
     if isinstance(session.outcome_contract, dict):
         contract_items = list(
@@ -1491,11 +1515,24 @@ def canonical_acceptance_criteria(session: Session) -> list[AcceptanceCriterion]
     session.criteria = [
         AcceptanceCriterion(
             criterion_id=f"R{index}", text=str(item).strip(),
-            gate="semantic", blocking=True,
+            gate=acceptance_criterion_gate(str(item)), blocking=True,
         )
         for index, item in enumerate(source, 1) if str(item).strip()
     ]
     return list(session.criteria)
+
+
+def frontier_acceptance_criteria(session: Session) -> list[AcceptanceCriterion]:
+    """Criteria checkable against staged bytes before promotion.
+
+    Delivery location is checked by the promotion transaction, and response
+    requirements are fulfilled after that transaction. Sending either to the
+    pre-release reviewer creates an impossible circular gate.
+    """
+    return [
+        item for item in canonical_acceptance_criteria(session)
+        if item.gate == "semantic"
+    ]
 
 
 def frontier_release_prompt(
@@ -1515,7 +1552,7 @@ def frontier_release_prompt(
     bodies = "\n\n".join(
         f"===== FILE: {name} =====\n{content}" for name, content in files
     )
-    criteria = canonical_acceptance_criteria(session)
+    criteria = frontier_acceptance_criteria(session)
     checklist = "\n".join(
         f"{criterion.criterion_id}: {criterion.text}" for criterion in criteria
     )

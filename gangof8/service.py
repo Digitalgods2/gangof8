@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import os
 import re
 import shutil
 import time
@@ -33,6 +34,7 @@ from . import (
     reporting,
     rounds,
     recovery,
+    skills,
     smoke,
     validation,
 )
@@ -40,6 +42,7 @@ from .artifacts import parse_proposals
 from .adapters.cli import CliAdapter, agy_models, cli_available
 from .adapters.mock import MockAdapter
 from .adapters.openrouter import OpenRouterAdapter
+from .jev import JevDecisionClient, JevError
 from .secrets import SecretStore
 from .roles import resolve_frontier_authors, separate_authoring_from_lead
 from .composer import fallback_final
@@ -288,6 +291,8 @@ class GangOf8Service:
         self._pool = ThreadPoolExecutor(max_workers=10, thread_name_prefix="gangof8")
         self._model_catalog_cache: Optional[tuple[float, dict]] = None
         self._or_catalog_cache: Optional[tuple[float, dict]] = None
+        self._jev_cache: dict[str, tuple[float, dict]] = {}
+        self.jev: Optional[JevDecisionClient] = None
         self._apply_settings(backend=backend)
         # Crash recovery: a previous process may have died mid-run (e.g. a
         # restart), leaving sessions stuck in a live state with no worker to
@@ -337,6 +342,7 @@ class GangOf8Service:
         the explicit args + current self.settings. Precedence for backend:
         explicit arg › settings.json › env/config default."""
         self.backend = backend or self._explicit_backend or self.settings.backend
+        self._jev_cache.clear()
         if self.backend not in config.ROLE_AGENTS_BY_BACKEND:
             raise ValueError(f"unknown backend '{self.backend}' (mock | cli)")
         # role mapping: explicit arg › settings (non-empty) › backend default
@@ -413,6 +419,16 @@ class GangOf8Service:
                         if agent == "gemini" else None))
         else:
             self.registry.register(MockAdapter())
+        self.jev = None
+        if self.backend == "cli" and self.settings.jev_enabled:
+            self.jev = JevDecisionClient(
+                model=self.settings.jev_model or config.JEV_MODEL,
+                api_key_getter=lambda: self.secrets.get("openrouter"),
+                endpoint=config.JEV_ENDPOINT,
+                timeout_s=config.JEV_TIMEOUT,
+                data_collection=config.OPENROUTER_DATA_COLLECTION,
+                require_zdr=True,
+            )
         self.panel = self._computed_panel = self._effective_panel()
 
     def _disabled_cli_seats(self) -> set[str]:
@@ -745,6 +761,7 @@ class GangOf8Service:
         self.secrets.set(name, value or "")
         self._model_catalog_cache = None  # a new key may unlock a better catalog
         self._or_catalog_cache = None
+        self._jev_cache.clear()
         return self.api_key_status(name)
 
     def clear_api_key(self, name: str) -> dict:
@@ -753,6 +770,7 @@ class GangOf8Service:
         self.secrets.clear(name)
         self._model_catalog_cache = None
         self._or_catalog_cache = None
+        self._jev_cache.clear()
         return self.api_key_status(name)
 
     # back-compat wrappers (older callers/tests)
@@ -832,7 +850,7 @@ class GangOf8Service:
     _EXECUTION_PROFILES = {
         "auto", "focused", "council", "best_of_n", "build_team",
     }
-    _ROUTING_POLICY_VERSION = "outcome-router.v2"
+    _ROUTING_POLICY_VERSION = "outcome-router.v4-jev-negative-signals"
     _TERMINAL_ACKNOWLEDGEMENTS = {
         "accept",
         "accepted",
@@ -1070,6 +1088,210 @@ class GangOf8Service:
             }
         return evidence
 
+    @staticmethod
+    def _jev_noul(answers: dict, name: str) -> float:
+        answer = answers.get(name) or {}
+        try:
+            value = float(answer.get("noul"))
+        except (TypeError, ValueError):
+            raise JevError(f"invalid Noul answer for {name!r}") from None
+        if not 0.0 <= value <= 1.0:
+            raise JevError(f"out-of-range Noul answer for {name!r}")
+        return value
+
+    def _jev_routing_review(
+        self,
+        text: str,
+        contract: OutcomeContract,
+        classification,
+        *,
+        has_attachments: bool,
+    ) -> Optional[dict]:
+        """Return typed semantic routing signals, or None on any outage.
+
+        The request deliberately excludes extracted attachment bodies.  File
+        presence is supplied as a boolean and deterministic attachment policy
+        remains in Python; an intake classifier does not need to ingest an
+        entire source tree merely to choose a workflow.
+        """
+        if self.jev is None or not self.secrets.has("openrouter"):
+            return None
+        directive = (text or "").split(
+            "\n\nAttachments provided by the user:", 1
+        )[0].strip()
+        contract_data = contract.model_dump()
+        state = {
+            "user_request": directive,
+            "rule_based_classification": {
+                "task_type": classification.task_type.value,
+                "complexity": classification.complexity.value,
+                "risk": classification.risk.value,
+                "produces_output": classification.produces_output,
+            },
+            "outcome_contract": {
+                key: contract_data.get(key)
+                for key in (
+                    "outcome", "deliverables", "acceptance_criteria",
+                    "constraints", "exclusions",
+                )
+                if contract_data.get(key)
+            },
+            "has_attachments": bool(has_attachments),
+        }
+        # Preserve the contract/rubric and trim only the raw request if an
+        # unusually large directive approaches JEV's useful-state ceiling.
+        encoded = json.dumps(state, ensure_ascii=False, sort_keys=True)
+        if len(encoded) > config.JEV_STATE_MAX_CHARS:
+            overflow = len(encoded) - config.JEV_STATE_MAX_CHARS
+            keep = max(1000, len(directive) - overflow - 100)
+            state["user_request"] = directive[:keep] + "\n[request truncated for routing]"
+
+        task_options = {
+            "question": "The user wants a direct answer or explanation, not external research or a file.",
+            "research": "The user wants investigation, comparison, evidence gathering, or a report.",
+            "design": "The user wants an architecture, specification, plan, or design deliverable.",
+            "code": "The finished outcome is source code or a working software change.",
+            "content": "The finished outcome is prose, a document, media, or another non-code artifact.",
+            "action": "The primary outcome is an external action rather than information or an artifact.",
+            "unclear": "The primary requested outcome is genuinely unclear from the request.",
+        }
+        questions = {
+            "task_type": {
+                "type": "choice",
+                "instructions": (
+                    "What is the primary type of finished outcome requested in "
+                    "`user_request`? Classify the user's outcome, not incidental "
+                    "tools or implementation steps."
+                ),
+                "criteria": task_options,
+            },
+            "output_required": {
+                "type": "noul",
+                "instructions": (
+                    "Does success require creating or changing a file/artifact, "
+                    "rather than only returning an answer in chat?"
+                ),
+                "criteria": {
+                    "true": "A file, project change, document, media item, or other persisted artifact is required.",
+                    "false": "A chat answer alone satisfies the request.",
+                },
+            },
+            "parallel_perspectives": {
+                "type": "noul",
+                "instructions": (
+                    "Would independent competing perspectives materially improve "
+                    "the answer enough to justify convening several models?"
+                ),
+                "criteria": {
+                    "true": "The task is ambiguous, consequential, research-heavy, or benefits from adversarial comparison.",
+                    "false": "One capable lead with an independent check is sufficient.",
+                },
+            },
+            "decomposable_build": {
+                "type": "noul",
+                "instructions": (
+                    "Does the requested artifact naturally split into multiple "
+                    "independently owned work packages with explicit dependencies?"
+                ),
+                "criteria": {
+                    "true": "Several cohesive components can be built independently and assembled.",
+                    "false": "The work is one cohesive output or does not produce an artifact.",
+                },
+            },
+            "competing_candidates": {
+                "type": "noul",
+                "instructions": (
+                    "Would several complete independent versions of the same "
+                    "artifact be more useful than dividing the work into components?"
+                ),
+                "criteria": {
+                    "true": "Whole-solution diversity and blind comparison are valuable.",
+                    "false": "A single accountable implementation or component build is preferable.",
+                },
+            },
+            "substantial_build": {
+                "type": "noul",
+                "instructions": (
+                    "Is this a substantial multi-surface build rather than a small "
+                    "change, one-file artifact, or informational task?"
+                ),
+                "criteria": {
+                    "true": "The outcome spans several components, interfaces, or deliverables.",
+                    "false": "The outcome is compact, cohesive, or informational.",
+                },
+            },
+            "genuine_ambiguity": {
+                "type": "noul",
+                "instructions": (
+                    "Does `user_request` have two plausible readings that would "
+                    "produce materially different outcomes?"
+                ),
+                "criteria": {
+                    "true": "A clarification is needed before choosing what to produce.",
+                    "false": "Reasonable defaults resolve omitted details without changing the outcome.",
+                },
+            },
+            "elevated_risk": {
+                "type": "noul",
+                "instructions": (
+                    "Does the request involve a meaningful chance of destructive, "
+                    "irreversible, private-data, financial, publishing, or external-account impact?"
+                ),
+                "criteria": {
+                    "true": "The task has consequential external or destructive effects.",
+                    "false": "The task is informational or limited to reversible council workspace changes.",
+                },
+            },
+        }
+        cache_key = hashlib.sha256(json.dumps(
+            {
+                "model": self.jev.model,
+                "state": state,
+                "questions": questions,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")).hexdigest()
+        cached = self._jev_cache.get(cache_key)
+        if cached and time.monotonic() - cached[0] <= config.JEV_CACHE_TTL:
+            return {**cached[1], "cached": True}
+        try:
+            result = self.jev.evaluate(state=state, questions=questions)
+            task_answer = result.answers.get("task_type") or {}
+            choice = str(task_answer.get("choice") or "")
+            probabilities = task_answer.get("probabilities") or {}
+            confidence = float(task_answer.get("confidence") or 0.0)
+            if choice not in task_options or not isinstance(probabilities, dict):
+                raise JevError("invalid task_type Choice answer")
+            review = {
+                "status": "ok",
+                "model": result.model,
+                "duration_ms": result.duration_ms,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "task_type": choice,
+                "task_type_confidence": min(1.0, max(0.0, confidence)),
+                "task_type_probabilities": probabilities,
+                "output_required": self._jev_noul(result.answers, "output_required"),
+                "parallel_perspectives": self._jev_noul(result.answers, "parallel_perspectives"),
+                "decomposable_build": self._jev_noul(result.answers, "decomposable_build"),
+                "competing_candidates": self._jev_noul(result.answers, "competing_candidates"),
+                "substantial_build": self._jev_noul(result.answers, "substantial_build"),
+                "genuine_ambiguity": self._jev_noul(result.answers, "genuine_ambiguity"),
+                "elevated_risk": self._jev_noul(result.answers, "elevated_risk"),
+                "shadow_mode": bool(self.settings.jev_shadow_mode),
+                "cached": False,
+            }
+        except Exception as exc:  # noqa: BLE001 - intake must fail open
+            self.store.log_event(
+                "_service",
+                "jev_routing_failed",
+                {"detail": str(exc)[:300], "model": self.jev.model},
+            )
+            return None
+        self._jev_cache[cache_key] = (time.monotonic(), review)
+        return review
+
     def _routing_decision(
         self,
         text: str,
@@ -1084,6 +1306,67 @@ class GangOf8Service:
         substantial_build = goals.should_auto_route(
             text, has_attachments=has_attachments
         )
+        portfolio_review = self._portfolio_review_request(text)
+        jev_review = None
+        if profile == "auto":
+            jev_review = self._jev_routing_review(
+                text,
+                contract,
+                classification,
+                has_attachments=has_attachments,
+            )
+        jev_applied = bool(
+            jev_review and not self.settings.jev_shadow_mode
+        )
+        if jev_applied:
+            semantic_type = jev_review.get("task_type")
+            type_confidence = float(
+                jev_review.get("task_type_confidence") or 0.0
+            )
+            type_probability = float(
+                (jev_review.get("task_type_probabilities") or {}).get(
+                    semantic_type, 0.0
+                )
+            )
+            routing_confidence = max(type_confidence, type_probability)
+            new_type = None
+            if (semantic_type and semantic_type != "unclear"
+                    and routing_confidence >= config.JEV_CONFIDENCE_THRESHOLD):
+                try:
+                    new_type = TaskType(semantic_type)
+                except ValueError:
+                    new_type = None
+            output_probability = float(
+                jev_review.get("output_required") or 0.0
+            )
+            produces_output = None
+            if output_probability >= 0.65:
+                produces_output = True
+            elif output_probability <= 0.35:
+                produces_output = False
+            if new_type is not None or produces_output is not None:
+                classification = classifier.with_intent(
+                    classification,
+                    task_type=new_type,
+                    produces_output=produces_output,
+                    note=(
+                        "JEV intake routing "
+                        f"({jev_review.get('model')}, routing confidence "
+                        f"{routing_confidence:.2f})"
+                    ),
+                )
+            # JEV may only raise the semantic risk floor.  It can never lower a
+            # deterministic risk classification or bypass governance.
+            if (float(jev_review.get("elevated_risk") or 0.0) >= 0.85
+                    and classification.risk == Risk.none):
+                classification = classification.model_copy(update={
+                    "risk": Risk.low,
+                    "quality_matters": True,
+                    "rationale": (
+                        f"{classification.rationale}; JEV raised the semantic "
+                        "risk floor to low"
+                    ),
+                })
         candidates = {
             "focused": {
                 "route": "focused",
@@ -1144,10 +1427,75 @@ class GangOf8Service:
             candidates["build_team"]["rationale"].append(
                 "the brief spans a substantial multi-surface build"
             )
+        if portfolio_review and classification.produces_output and not has_attachments:
+            candidates["build_team"]["score"] += 65
+            candidates["build_team"]["rationale"].append(
+                "the brief names independent top-level review units that can "
+                "produce bounded evidence dossiers for one report owner"
+            )
         if has_attachments:
             candidates["build_team"]["rationale"].append(
                 "attached source stays in a single contract-aware session"
             )
+
+        if jev_applied:
+            decomposable = float(jev_review.get("decomposable_build") or 0.0)
+            substantial = float(jev_review.get("substantial_build") or 0.0)
+            semantic_type = str(jev_review.get("task_type") or "")
+            semantic_probability = float(
+                (jev_review.get("task_type_probabilities") or {}).get(
+                    semantic_type, 0.0
+                )
+            )
+            semantic_confidence = max(
+                float(jev_review.get("task_type_confidence") or 0.0),
+                semantic_probability,
+            )
+            # JEV is an intake coprocessor, not merely a route booster.  When
+            # it identifies informational/content work and explicitly rejects
+            # both substantial-build and decomposability signals, an Auto run
+            # may not enter build_team just because a long brief names a file.
+            if (
+                semantic_type in {"question", "research", "content"}
+                and semantic_confidence >= 0.50
+                and decomposable <= 0.45
+                and substantial <= 0.45
+                and not portfolio_review
+            ):
+                candidates["build_team"]["eligible"] = False
+                candidates["build_team"]["score"] -= 100
+                candidates["build_team"]["rationale"].append(
+                    "JEV found neither a substantial build nor independently "
+                    "ownable build packages"
+                )
+            if float(jev_review.get("parallel_perspectives") or 0.0) >= 0.70:
+                candidates["council"]["score"] += 22
+                candidates["council"]["rationale"].append(
+                    "JEV found material value in independent perspectives"
+                )
+            if (classification.produces_output
+                    and decomposable >= 0.70):
+                candidates["build_team"]["score"] += 45
+                candidates["build_team"]["rationale"].append(
+                    "JEV found independently ownable work packages"
+                )
+            if (classification.produces_output
+                    and substantial >= 0.70):
+                candidates["build_team"]["score"] += 35
+                candidates["build_team"]["rationale"].append(
+                    "JEV classified the outcome as a substantial multi-surface build"
+                )
+            if (classification.produces_output
+                    and float(jev_review.get("competing_candidates") or 0.0) >= 0.70):
+                candidates["best_of_n"]["score"] += 38
+                candidates["best_of_n"]["rationale"].append(
+                    "JEV found whole-solution candidate diversity valuable"
+                )
+            if float(jev_review.get("elevated_risk") or 0.0) >= 0.85:
+                candidates["council"]["score"] += 8
+                candidates["council"]["rationale"].append(
+                    "JEV raised a consequential-impact review signal"
+                )
 
         evidence = self._evaluation_routing_evidence(
             classification.task_type.value
@@ -1187,7 +1535,7 @@ class GangOf8Service:
         ordered_candidates = sorted(
             candidates.values(), key=lambda item: item["score"], reverse=True
         )
-        return {
+        decision = {
             "policy_version": self._ROUTING_POLICY_VERSION,
             "requested_profile": profile,
             "selected_route": selected,
@@ -1209,6 +1557,12 @@ class GangOf8Service:
                 if item["route"] != selected
             ],
         }
+        if jev_review:
+            decision["jev"] = {
+                **jev_review,
+                "applied": jev_applied,
+            }
+        return decision
 
     def preview_task(
         self,
@@ -1220,7 +1574,11 @@ class GangOf8Service:
         execution_profile: str = "auto",
         approval_policy: ApprovalPolicy | str = ApprovalPolicy.manual,
     ) -> dict:
-        """Return the editable contract and explainable route without model calls."""
+        """Return the editable contract and explainable route before council work.
+
+        Auto routing may make one cached JEV decision call.  No council model is
+        convened and no user-visible side effect is performed by preview.
+        """
         raw = (text or "").strip()
         if not raw and not attachments:
             raise ValueError("task text or an attachment is required")
@@ -1497,6 +1855,30 @@ class GangOf8Service:
             self._sys_log("sandboxes_gc", {"removed": removed, "kept": keep})
         return {"removed": removed}
 
+    @staticmethod
+    def _gc_goal_workspace_root(
+        root: Path, live: set[str], grace: float, cutoff: float,
+    ) -> int:
+        """Prune one goal-workspace root without touching live goals."""
+        import shutil
+
+        removed = 0
+        if not root.is_dir():
+            return removed
+        for entry in root.iterdir():
+            if not entry.is_dir() or entry.name in live:
+                continue
+            if grace and _dir_mtime(entry) > cutoff:
+                continue
+            shutil.rmtree(entry, ignore_errors=True)
+            removed += 1
+        for goal_id in live:
+            goal_dir = root / goal_id
+            if goal_dir.is_dir():
+                removed += _prune_empty_dirs(
+                    goal_dir, protect={"stage"}, min_age_s=grace * 3600)
+        return removed
+
     def _gc_goal_workspaces(self, grace_hours: Optional[float] = None) -> dict:
         """Delete per-goal staging directories whose goal no longer exists.
 
@@ -1521,7 +1903,7 @@ class GangOf8Service:
         removed = 0
         try:
             if not root.is_dir():
-                return {"removed": 0}
+                root = config.GOAL_WORKSPACE_ROOT.resolve()
             live = {g.goal_id for g in self.goals.list()}
             grace = (config.GOAL_WORKSPACE_GRACE_HOURS
                      if grace_hours is None else grace_hours)
@@ -1544,9 +1926,39 @@ class GangOf8Service:
                         goal_dir, protect={"stage"}, min_age_s=grace * 3600)
         except OSError:
             pass
+        external = config.GOAL_WORKSPACE_ROOT.resolve()
+        if external != root.resolve():
+            try:
+                removed += self._gc_goal_workspace_root(
+                    external, live, grace, cutoff,
+                )
+            except OSError:
+                pass
         if removed:
             self._sys_log("goal_workspaces_gc", {"removed": removed})
         return {"removed": removed}
+
+    def _goal_staging_path(
+        self, goal_id: str, established_root: Optional[str],
+    ) -> Path:
+        """Choose a stage that cannot recurse into its established source."""
+        local = (
+            self._data_dir / "goal-workspaces" / goal_id / "stage"
+        ).resolve()
+        if not established_root:
+            return local
+        source = Path(established_root).resolve()
+        if local != source and source not in local.parents:
+            return local
+        external = (
+            config.GOAL_WORKSPACE_ROOT / goal_id / "stage"
+        ).resolve()
+        if external == source or source in external.parents:
+            raise ValueError(
+                "goal staging workspace must be outside the established project; "
+                "set GANGOF8_GOAL_WORKSPACE_ROOT to a neutral folder"
+            )
+        return external
 
     def _gc_cli_scratch(self) -> dict:
         """Sweep SANDBOX_ROOT/cli-neutral, the root every local CLI seat runs in.
@@ -3345,7 +3757,9 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             established_root=established,
             delivery_root=delivery,
         )
-        goal.staging_root = str((self._data_dir / "goal-workspaces" / goal.goal_id / "stage").resolve())
+        goal.staging_root = str(self._goal_staging_path(
+            goal.goal_id, established,
+        ))
         self.goals.save(goal)
         self._sys_log("goal_created",
                              {"goal_id": goal.goal_id, "chars": len(raw),
@@ -3484,11 +3898,196 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             "release file, so no planning model call was necessary"
         )
 
-    _GOAL_STAGE_SKIP = {
-        ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "env",
-        "__pycache__", ".mypy_cache", ".pytest_cache", "dist", "build",
-        ".idea", ".vscode", ".next", "target", "vendor",
+    @staticmethod
+    def _portfolio_review_request(text: str) -> bool:
+        low = (text or "").casefold()
+        scope = any(marker in low for marker in (
+            "each top-level", "every top-level", "each subfolder",
+            "every subfolder", "each app", "every app",
+        ))
+        analysis = any(marker in low for marker in (
+            "evaluate", "review", "assess", "audit", "inspect", "rank",
+        ))
+        return scope and analysis
+
+    def _portfolio_review_plan(
+        self, goal: Goal, goal_contract_text: str,
+    ) -> tuple[list[GoalMilestone], str]:
+        """Build bounded evidence dossiers before one owner writes a report.
+
+        One output file does not imply one unit of work when the source contains
+        dozens of independent apps.  Research packages own disjoint folders and
+        emit internal dossiers; a single final owner still controls every byte
+        of the user-facing report, so this adds evidence parallelism without
+        introducing document-authorship seams.
+        """
+        if not self._portfolio_review_request(goal.text):
+            return [], ""
+        raw_deliverables = list(
+            (goal.outcome_contract or {}).get("deliverables") or []
+        )
+        if len(raw_deliverables) != 1 or not goal.established_root:
+            return [], ""
+        release_name = str(raw_deliverables[0] or "").strip().strip(
+            "`\"'"
+        ).replace("\\", "/")
+        if (
+            Path(release_name).suffix.casefold()
+            not in {".txt", ".md", ".rst", ".csv"}
+            or Path(release_name).name != release_name
+        ):
+            return [], ""
+        root = Path(goal.established_root)
+        try:
+            app_names = sorted(
+                (
+                    path.name for path in root.iterdir()
+                    if path.is_dir() and not path.is_symlink()
+                    and not skills.is_ignored_path((path.name,))
+                ),
+                key=str.casefold,
+            )
+        except OSError:
+            return [], ""
+        if len(app_names) < 4:
+            return [], ""
+
+        roster = list(dict.fromkeys(goal.build_roster or self.panel))
+        if not roster:
+            return [], ""
+        max_research = max(1, config.GOAL_MAX_MILESTONES - 1)
+        research_count = min(max_research, max(2, (len(app_names) + 4) // 5))
+        group_size = (len(app_names) + research_count - 1) // research_count
+        groups = [
+            app_names[offset:offset + group_size]
+            for offset in range(0, len(app_names), group_size)
+        ]
+        final_owner = next(
+            (
+                self.role_agents.get(role)
+                for role in (Role.summarizer, Role.lead)
+                if self.role_agents.get(role) in roster
+            ),
+            None,
+        ) or next(
+            (seat for seat in self._frontier_seats() if seat in roster),
+            roster[0],
+        )
+        packages: list[GoalMilestone] = []
+        research_outputs: list[str] = []
+        fields = (
+            "APP, PURPOSE, STACK, DEPENDENCIES, RUN, AUDIENCE, COMPLETENESS, "
+            "IMPLEMENTED, EVIDENCE, MARKET, DIFFERENTIATION, MONETIZATION, "
+            "DEVELOPMENT DISTANCE, LEVERAGE, VERDICT, NEXT STEPS"
+        )
+        for index, names in enumerate(groups):
+            output = f".gangof8-research/portfolio-{index + 1:02d}.md"
+            research_outputs.append(output)
+            quoted = ", ".join(names)
+            packages.append(GoalMilestone(
+                index=index,
+                package_id=f"portfolio_research_{index + 1:02d}",
+                title=f"Evidence dossier {index + 1}: {names[0]} through {names[-1]}",
+                owner=roster[index % len(roster)],
+                task_text=(
+                    "Perform a read-only source review of exactly these top-level "
+                    f"folders: {quoted}. Inspect each folder's README, manifests, "
+                    "entry points, configuration, and enough implementation to "
+                    "ground every claim. Do not infer from folder names and do not "
+                    "reuse an earlier report as evidence. For every assigned folder "
+                    "emit one complete record with these literal labels: "
+                    f"{fields}. If it is empty or not an app, say that explicitly "
+                    "and still emit every label. RUN must contain an exact command "
+                    "when the files establish one, otherwise 'not established by "
+                    "reviewed files'. EVIDENCE must name concrete relative paths. "
+                    f"Write only the evidence dossier to {output}."
+                ),
+                contract_declared=True,
+                requires_delivery=True,
+                required_files=[output],
+                release_files=[],
+                release_declared=True,
+                interface_contract=(
+                    "portfolio-folders:" + json.dumps(names, ensure_ascii=False)
+                ),
+            ))
+        all_names = ", ".join(app_names)
+        packages.append(GoalMilestone(
+            index=len(packages),
+            package_id="portfolio_report",
+            title=f"Assemble complete {release_name}",
+            owner=final_owner,
+            depends_on=list(range(len(packages))),
+            dependencies=list(research_outputs),
+            task_text=(
+                f"Author the complete user-facing {release_name} from the accepted "
+                "evidence dossiers. Cover exactly these top-level folders: "
+                f"{all_names}. Do not substitute prior-pass claims or abbreviate "
+                "later entries. Include the requested ranked executive summary "
+                "and Top Opportunities section. Every folder section must contain "
+                f"the literal labels {fields}; use APP: <exact folder name>. "
+                "Preserve explicit uncertainty from the dossiers and give exact "
+                "run commands only when evidenced. One accountable owner writes "
+                "the entire report end to end."
+            ),
+            contract_declared=True,
+            requires_delivery=True,
+            required_files=[release_name],
+            release_files=[release_name],
+            release_declared=True,
+            interface_contract=(
+                "portfolio-folders:" + json.dumps(app_names, ensure_ascii=False)
+            ),
+        ))
+        normalized, errors = self._normalize_work_packages(
+            packages, goal_contract_text, roster=roster,
+        )
+        if errors:
+            return [], ""
+        return normalized, (
+            f"deterministic portfolio plan: {len(app_names)} top-level folders "
+            f"split into {len(groups)} evidence dossiers and one report owner"
+        )
+
+    _READ_ONLY_STAGE_SUFFIXES = {
+        ".bat", ".c", ".cc", ".cfg", ".cmd", ".cpp", ".cs", ".css",
+        ".csv", ".env.example", ".go", ".h", ".hpp", ".htm", ".html",
+        ".ini", ".java", ".js", ".json", ".jsx", ".kt", ".kts", ".md",
+        ".mjs", ".php", ".ps1", ".py", ".rb", ".rs", ".rst", ".scss",
+        ".sh", ".sql", ".svelte", ".swift", ".toml", ".ts", ".tsx",
+        ".txt", ".vue", ".xml", ".yaml", ".yml",
     }
+    _READ_ONLY_STAGE_NAMES = {
+        "dockerfile", "license", "makefile", "procfile", "readme",
+    }
+
+    @classmethod
+    def _read_only_goal_source(cls, goal: Goal, path: Path) -> bool:
+        contract = goal.outcome_contract or {}
+        policy_text = " ".join([
+            goal.text,
+            *(str(item) for item in contract.get("constraints") or []),
+            *(str(item) for item in contract.get("exclusions") or []),
+        ]).casefold()
+        read_only = (
+            "read-only" in policy_text
+            or "read only" in policy_text
+            or "don't modify" in policy_text
+            or "do not modify" in policy_text
+        )
+        if not read_only:
+            return True
+        try:
+            if path.stat().st_size > 2_000_000:
+                return False
+        except OSError:
+            return False
+        name = path.name.casefold()
+        return (
+            path.suffix.casefold() in cls._READ_ONLY_STAGE_SUFFIXES
+            or name in cls._READ_ONLY_STAGE_NAMES
+            or name.startswith(("readme.", "license."))
+        )
 
     def _seed_goal_stage(self, goal: Goal) -> None:
         """Create the private overlay used by every package in this goal.
@@ -3507,22 +4106,32 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         if stage == source or source in stage.parents:
             raise ValueError("goal staging workspace must be outside the established project")
         copied = 0
-        for path in source.rglob("*"):
+        for current, directory_names, file_names in os.walk(source):
+            current_path = Path(current)
             try:
-                rel = path.relative_to(source)
+                current_rel = current_path.relative_to(source)
             except ValueError:
                 continue
-            if any(part in self._GOAL_STAGE_SKIP for part in rel.parts):
-                continue
-            if path.is_symlink() or not path.is_file():
-                continue
-            target = stage / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                shutil.copy2(path, target)
-                copied += 1
-            except OSError:
-                continue
+            directory_names[:] = [
+                name for name in directory_names
+                if not skills.is_ignored_path((*current_rel.parts, name))
+            ]
+            for name in file_names:
+                rel = current_rel / name
+                if skills.is_ignored_path(rel.parts):
+                    continue
+                path = current_path / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if not self._read_only_goal_source(goal, path):
+                    continue
+                target = stage / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(path, target)
+                    copied += 1
+                except OSError:
+                    continue
         self._sys_log("goal_stage_seeded",
                              {"goal_id": goal.goal_id, "files": copied, "root": str(stage)})
 
@@ -3794,16 +4403,18 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                 "file-authoring package whose owner writes the complete file "
                 "— no template package, no staged fragments, no assembly step"
             )
+        portfolio_review = self._portfolio_review_request(goal_text)
         if (not config.GOAL_FULL_ROSTER
                 and len(release_paths) == 1 and len(research_packages) > 1):
-            errors.append(
+            if not portfolio_review:
+                errors.append(
                 "right-sizing violation: a single-artifact build may have at "
                 "most one independently checkpointed research package, but "
                 f"the plan created {len(research_packages)}. Do not divide a "
                 "document into arbitrary content ranges merely to occupy more "
                 "models; keep research with the accountable author unless one "
                 "reusable source corpus genuinely needs its own package"
-            )
+                )
 
         providers: dict[str, int] = {}
         for i, package in enumerate(milestones):
@@ -4148,10 +4759,25 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             validation_errors: list[str] = []
             call_error = ""
             repair_count = 0
-            milestones, rationale = self._obvious_single_artifact_plan(
+            milestones, rationale = self._portfolio_review_plan(
                 goal, goal_contract_text,
             )
             if milestones:
+                goal.planned_by = "coordinator:deterministic-portfolio"
+                self._sys_log(
+                    "goal_plan_derived",
+                    {
+                        "goal_id": goal.goal_id,
+                        "reason": rationale,
+                        "packages": len(milestones),
+                        "release_files": list(milestones[-1].release_files),
+                    },
+                )
+            else:
+                milestones, rationale = self._obvious_single_artifact_plan(
+                    goal, goal_contract_text,
+                )
+            if milestones and not goal.planned_by:
                 goal.planned_by = "coordinator:deterministic-single-artifact"
                 self._sys_log(
                     "goal_plan_derived",
@@ -4970,6 +5596,11 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                 session.research_mode = "retrieved"
                 session.research_provenance = reusable
         session.participation_mode = bound.participation_mode
+        if milestone.package_id.startswith("portfolio_research_"):
+            # Each dossier already has a disjoint, explicit folder assignment.
+            # Convening the full council for every shard multiplies cost without
+            # adding coverage; save broad challenge for the one final report.
+            session.participation_mode = "focused"
         session.package_helpers = [
             seat for seat in session.resource_roster
             if seat and seat != milestone.owner
@@ -5070,37 +5701,63 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         return accepted, list(dict.fromkeys(missing)), hashes
 
     @staticmethod
+    def _goal_output_sources(
+        session: Session, required: list[str],
+    ) -> tuple[dict[str, Path], list[str]]:
+        latest: dict[str, Path] = {}
+        for action in session.proposed_actions:
+            name = action.filename.replace("\\", "/")
+            if (
+                action.role != Role.panelist
+                and action.kind in ("write_file", "edit_file")
+                and action.status == "executed"
+                and action.result_path
+            ):
+                latest[name] = Path(action.result_path)
+            if (
+                action.role != Role.panelist
+                and action.kind == "build_artifact"
+                and action.status == "executed"
+            ):
+                declared = [
+                    item.strip().replace("\\", "/")
+                    for item in str(action.args.get("produces") or "").split(",")
+                    if item.strip()
+                ]
+                try:
+                    produced = [
+                        Path(item) for item in json.loads(
+                            action.args.get("produced_paths") or "[]"
+                        )
+                    ]
+                except (json.JSONDecodeError, TypeError):
+                    produced = []
+                for output_name, output_path in zip(declared, produced):
+                    latest[output_name] = output_path
+        sources = {
+            name.replace("\\", "/"): latest[name.replace("\\", "/")]
+            for name in required
+            if name.replace("\\", "/") in latest
+            and latest[name.replace("\\", "/")].is_file()
+        }
+        missing = [
+            name for name in required if name.replace("\\", "/") not in sources
+        ]
+        return sources, missing
+
+    @staticmethod
     def _goal_stage_manifest(
         session: Session, required: list[str], staging_root: str,
     ) -> tuple[list[str], list[str], dict[str, str]]:
         """Copy only verified package outputs into the shared goal overlay."""
         stage = Path(staging_root)
         stage.mkdir(parents=True, exist_ok=True)
-        latest: dict[str, Path] = {}
-        for action in session.proposed_actions:
-            name = action.filename.replace("\\", "/")
-            if (action.role != Role.panelist and action.kind in ("write_file", "edit_file")
-                    and action.status == "executed" and action.result_path):
-                latest[name] = Path(action.result_path)
-            if (action.role != Role.panelist and action.kind == "build_artifact"
-                    and action.status == "executed"):
-                declared = [item.strip().replace("\\", "/") for item in
-                            str(action.args.get("produces") or "").split(",")
-                            if item.strip()]
-                try:
-                    produced = [Path(item) for item in json.loads(
-                        action.args.get("produced_paths") or "[]")]
-                except (json.JSONDecodeError, TypeError):
-                    produced = []
-                for output_name, output_path in zip(declared, produced):
-                    latest[output_name] = output_path
-        missing: list[str] = []
+        sources, missing = GangOf8Service._goal_output_sources(session, required)
         accepted: list[str] = []
         hashes: dict[str, str] = {}
         for name in required:
-            source = latest.get(name.replace("\\", "/"))
+            source = sources.get(name.replace("\\", "/"))
             if source is None or not source.is_file():
-                missing.append(name)
                 continue
             try:
                 target = executor.resolve_in_workspace(stage, name)
@@ -5114,6 +5771,77 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             accepted.append(str(target))
             hashes[name.replace("\\", "/")] = digest
         return accepted, list(dict.fromkeys(missing)), hashes
+
+    @staticmethod
+    def _portfolio_package_names(milestone: GoalMilestone) -> list[str]:
+        prefix = "portfolio-folders:"
+        raw = milestone.interface_contract or ""
+        if not raw.startswith(prefix):
+            return []
+        try:
+            value = json.loads(raw[len(prefix):])
+        except (json.JSONDecodeError, TypeError):
+            return []
+        return [str(item) for item in value if str(item).strip()]
+
+    @staticmethod
+    def _portfolio_report_failures(
+        path: Path, expected_names: list[str], *, final_report: bool,
+    ) -> list[str]:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return [f"portfolio output could not be read: {exc}"]
+        failures: list[str] = []
+        if final_report:
+            upper = text.upper()
+            if "EXECUTIVE SUMMARY" not in upper:
+                failures.append("portfolio report is missing EXECUTIVE SUMMARY")
+            if "TOP OPPORTUNITIES" not in upper:
+                failures.append("portfolio report is missing TOP OPPORTUNITIES")
+        matches = list(re.finditer(
+            r"(?im)^\s*(?:[-*]\s*)?APP\s*:\s*(.+?)\s*$", text
+        ))
+        sections: dict[str, str] = {}
+        for index, match in enumerate(matches):
+            name = re.sub(r"[*_`]", "", match.group(1)).strip().casefold()
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            sections[name] = text[match.end():end]
+        if final_report and "EXECUTIVE SUMMARY" in text.upper():
+            summary_start = text.upper().find("EXECUTIVE SUMMARY")
+            summary_end = matches[0].start() if matches else len(text)
+            summary = text[summary_start:summary_end]
+            for expected in expected_names:
+                if not re.search(
+                    rf"(?i)(?<![\w-]){re.escape(expected)}(?![\w-])",
+                    summary,
+                ):
+                    failures.append(
+                        f"executive ranking omits top-level folder {expected}"
+                    )
+        labels = (
+            "PURPOSE", "STACK", "DEPENDENCIES", "RUN", "AUDIENCE",
+            "COMPLETENESS", "IMPLEMENTED", "EVIDENCE", "MARKET",
+            "DIFFERENTIATION", "MONETIZATION", "DEVELOPMENT DISTANCE",
+            "LEVERAGE", "VERDICT", "NEXT STEPS",
+        )
+        for expected in expected_names:
+            section = sections.get(expected.casefold())
+            if section is None:
+                failures.append(f"missing APP record for top-level folder {expected}")
+                continue
+            for label in labels:
+                if not re.search(
+                    rf"(?im)^\s*(?:[-*]\s*)?{re.escape(label)}\s*:[^\r\n]*\S",
+                    section,
+                ):
+                    failures.append(f"{expected}: missing {label} field")
+        if failures:
+            omitted = max(0, len(failures) - 30)
+            failures = failures[:30]
+            if omitted:
+                failures.append(f"{omitted} additional portfolio coverage failures")
+        return failures
 
     @staticmethod
     def _accepted_output_provenance(
@@ -5189,6 +5917,82 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             return False, [], "delivery contract declares no required files"
         goal = self.goals.get(session.goal_id) if session.goal_id else None
         if goal and goal.delivery_mode == "final_batch":
+            sources, source_missing = self._goal_output_sources(
+                session, milestone.required_files,
+            )
+            if source_missing:
+                return False, [], (
+                    "required delivery missing: " + ", ".join(source_missing)
+                )
+            candidate_hashes = {
+                name: hashlib.sha256(path.read_bytes()).hexdigest()
+                for name, path in sources.items()
+            }
+            previous_hashes = {
+                name.replace("\\", "/"): digest
+                for name, digest in milestone.accepted_hashes.items()
+            }
+            if (
+                session.repair_mode
+                and previous_hashes
+                and candidate_hashes
+                and all(
+                    candidate_hashes.get(name) == digest
+                    for name, digest in previous_hashes.items()
+                )
+            ):
+                return False, [], (
+                    "repair produced byte-identical output; skipped another "
+                    "release verifier and retained the prior accepted artifact"
+                )
+            portfolio_names = self._portfolio_package_names(milestone)
+            if portfolio_names and milestone.required_files:
+                candidate = sources.get(
+                    milestone.required_files[0].replace("\\", "/")
+                )
+                if candidate is not None:
+                    coverage_failures = self._portfolio_report_failures(
+                        candidate,
+                        portfolio_names,
+                        final_report=(milestone.package_id == "portfolio_report"),
+                    )
+                    if coverage_failures:
+                        return False, [], (
+                            "portfolio coverage rejected before release: "
+                            + " | ".join(coverage_failures)
+                        )[:1800]
+                    if (
+                        session.repair_mode
+                        and milestone.package_id == "portfolio_report"
+                        and goal.staging_root
+                    ):
+                        try:
+                            baseline = executor.resolve_in_workspace(
+                                Path(goal.staging_root),
+                                milestone.required_files[0],
+                            )
+                            baseline_failures = self._portfolio_report_failures(
+                                baseline,
+                                portfolio_names,
+                                final_report=True,
+                            )
+                            baseline_size = baseline.stat().st_size
+                            candidate_size = candidate.stat().st_size
+                        except (OSError, executor.ExecutionError):
+                            baseline_failures = ["baseline unavailable"]
+                            baseline_size = 0
+                            candidate_size = 0
+                        if (
+                            not baseline_failures
+                            and baseline_size
+                            and candidate_size < baseline_size * 0.70
+                        ):
+                            return False, [], (
+                                "repair regressed a complete portfolio artifact "
+                                f"from {baseline_size} to {candidate_size} bytes; "
+                                "retained the larger accepted baseline instead "
+                                "of allowing a lossy takeover"
+                            )
             accepted, missing, _ = self._goal_stage_manifest(
                 session, milestone.required_files, goal.staging_root)
         else:
@@ -5327,6 +6131,22 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             format_failures.extend(
                 f"{name}: {failure}" for failure in result.failures
             )
+        for package in release_packages:
+            portfolio_names = self._portfolio_package_names(package)
+            if not portfolio_names:
+                continue
+            for name in package.release_files:
+                try:
+                    path = executor.resolve_in_workspace(stage, name)
+                except executor.ExecutionError as exc:
+                    format_failures.append(f"{name}: {exc}")
+                    continue
+                format_failures.extend(
+                    f"{name}: {failure}"
+                    for failure in self._portfolio_report_failures(
+                        path, portfolio_names, final_report=True,
+                    )
+                )
         self.store.log_event(
             session.session_id, "release_format_validated",
             {"verdict": "FAIL" if format_failures else "PASS",
@@ -5771,7 +6591,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                 self.manager.transition(session, SessionStatus.failed)
                 self.store.save_session(session)
                 return False
-            criteria = rounds.canonical_acceptance_criteria(session)
+            criteria = rounds.frontier_acceptance_criteria(session)
             report = rounds.parse_frontier_review(
                 answer.content,
                 criteria,
@@ -5968,7 +6788,11 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         session.outcome = "failed_verification"
         self.manager.transition(session, SessionStatus.composing)
         session.final = FinalAnswer(
-            answer="The assembled final batch failed independent frontier verification and was not offered for approval.",
+            answer=(
+                "The assembled final batch failed independent frontier "
+                "verification and was not offered for approval. "
+                f"Verifier detail: {detail[:1000]}"
+            ),
             confidence="low", risks_unresolved=list(session.unresolved),
             next_action="Repair the accountable producer, then rerun objective and semantic verification.",
         )
@@ -6415,7 +7239,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                 goal,
                 stage="release_verification",
                 category="verification_failed",
-                summary=session.stop_reason or "frontier final-batch verification failed",
+                summary=diagnostic,
                 evidence={"session_id": session.session_id,
                           "quality_gate": gate},
                 responsible_owner=str((session.quality_gate or {}).get("verifier") or ""),
@@ -6433,7 +7257,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             if goal.status == "failed":
                 recovery.mark_exhausted(goal, failure)
             goal.release_status = "failed_verification"
-            goal.last_error = session.stop_reason or "frontier final-batch verification failed"
+            goal.last_error = diagnostic
             return
         goal.status = "awaiting_release"
         if not (session.delivery_root or session.established_root):
@@ -9090,6 +9914,30 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
     def list(self) -> list[dict]:
         return self.store.list_sessions()
 
+    @staticmethod
+    def _release_response_excerpt(root: Path, files: list[str]) -> str:
+        """Return a bounded deterministic summary for response-gated reports."""
+        for name in files:
+            if Path(name).suffix.casefold() not in {
+                ".txt", ".md", ".rst", ".csv", ".json",
+            }:
+                continue
+            path = root / name
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if not text.strip():
+                continue
+            upper = text.upper()
+            start = upper.find("EXECUTIVE SUMMARY")
+            if start < 0:
+                start = 0
+            # A full portfolio ranking is commonly 4-8 KB. Keep enough to
+            # include it all without copying a complete long report into the UI.
+            return text[start:start + 12_000].strip()
+        return ""
+
     def _finish_goal_release(
         self,
         session: Session,
@@ -9125,9 +9973,24 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             root = Path(destination)
             session.files_changed.extend(str(root / name) for name in files)
             session.tools_called.append("promote_batch")
+            paths = [str((root / name).resolve()) for name in files]
+            response_required = any(
+                item.gate == "response"
+                for item in rounds.canonical_acceptance_criteria(session)
+            )
+            excerpt = (
+                self._release_response_excerpt(root, files)
+                if response_required else ""
+            )
+            answer = (
+                "Released the complete verified goal batch in one transaction: "
+                f"{len(files)} files.\n"
+                + "\n".join(f"- {path}" for path in paths)
+            )
+            if excerpt:
+                answer += "\n\nRequested summary from the released artifact:\n" + excerpt
             session.final = FinalAnswer(
-                answer=(f"Released the complete verified goal batch in one transaction: "
-                        f"{len(files)} files → {destination}."),
+                answer=answer,
                 confidence="high", assumptions=[], risks_unresolved=[], next_action=None)
             session.outcome = "succeeded"
             session.stop_reason = "final batch released"

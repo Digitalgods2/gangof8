@@ -8,7 +8,9 @@ delivery into user folders.
 
 1. A task enters through the dashboard (`POST /tasks`) or `cli.py submit`.
 2. `GangOf8Service` creates a session, applies current settings, binds the
-   active workspace, folds in attachments, and selects the backend.
+   active workspace, folds in attachments, and selects the backend. For Auto
+   routing, the optional JEV decision coprocessor supplies typed semantic
+   signals before the route is frozen; Python remains the policy owner.
 3. `loop.run_session` classifies the task, builds the council, runs panel
    rounds, resolves skill requests, captures artifacts, verifies outputs, and
    composes the final answer.
@@ -38,6 +40,11 @@ All backends implement the same registry interface:
 - `CliAdapter`: invokes local `claude`, `codex`, and `gemini` CLIs from a neutral
   working directory with no native tools.
 - `OpenRouterAdapter`: optional API-backed seats configured in Settings.
+
+JEV is intentionally outside the agent registry. It calls OpenRouter's typed
+Decisions API during intake and can influence only automatic route selection;
+it never becomes a council member, authors content, or authorizes side effects.
+An outage fails open to the deterministic router.
 
 Model selection precedence is role pin, then seat pin, then backend default.
 
