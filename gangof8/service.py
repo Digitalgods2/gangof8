@@ -4919,7 +4919,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                         "release_files": list(milestones[0].release_files),
                     },
                 )
-            elif agent:
+            elif not milestones and agent:
                 prompt = goals.plan_prompt(
                     goal_contract_text, goal.build_roster or self.panel,
                     # Code authorship stays frontier-only; content gathering may

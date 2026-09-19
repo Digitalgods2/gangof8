@@ -443,6 +443,54 @@ def test_portfolio_review_plan_uses_dossiers_then_one_report_owner(tmp_path):
     assert sorted(covered) == [f"App{index:02d}" for index in range(12)]
 
 
+def test_portfolio_deterministic_plan_skips_model_replanning(tmp_path, monkeypatch):
+    source = tmp_path / "portfolio"
+    source.mkdir()
+    for index in range(12):
+        app = source / f"App{index:02d}"
+        app.mkdir()
+        (app / "README.md").write_text(f"# App {index}\n", encoding="utf-8")
+    service = GangOf8Service(
+        data_dir=tmp_path / "data",
+        role_agents={Role.architect: "qwen"},
+        panel=["claude", "codex", "qwen"],
+    )
+    started: list[str] = []
+    monkeypatch.setattr(
+        service,
+        "_start_ready_packages",
+        lambda current, background: started.append(current.goal_id),
+    )
+    monkeypatch.setattr(
+        service,
+        "_goal_agent_call",
+        lambda *args, **kwargs: pytest.fail(
+            "deterministic portfolio plan fell through to the model planner"
+        ),
+    )
+
+    goal = service.create_goal(
+        "Recursively scan every top-level subfolder. Evaluate each app and "
+        "write App_Evaluation_Report.txt.",
+        outcome_contract={
+            "deliverables": ["App_Evaluation_Report.txt"],
+            "established_root": str(source),
+            "delivery_root": str(source),
+        },
+    )
+
+    assert goal.status == "running"
+    assert goal.planned_by == "coordinator:deterministic-portfolio"
+    assert goal.model_calls_used == 0
+    assert len(goal.milestones) == 4
+    assert all(
+        package.package_id.startswith("portfolio_research_")
+        for package in goal.milestones[:-1]
+    )
+    assert goal.milestones[-1].package_id == "portfolio_report"
+    assert started == [goal.goal_id]
+
+
 def test_portfolio_coverage_gate_rejects_abbreviated_late_sections(tmp_path):
     report = tmp_path / "report.txt"
     report.write_text(
