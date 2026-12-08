@@ -328,6 +328,51 @@ def test_codex_vision_attaches_image_flag(monkeypatch, tmp_path):
     assert any(a == f"--image={img}" for a in captured["cmd"])
 
 
+@pytest.mark.parametrize("role, on_folder, sandbox", [
+    (Role.critic, False, "read-only"),
+    (Role.critic, True, "read-only"),
+    (Role.implementer, True, "workspace-write"),
+])
+def test_codex_seat_never_loads_the_users_own_setup(
+        monkeypatch, tmp_path, role, on_folder, sandbox):
+    """A live "read-only" seat wrote outside its sandbox: the user's config let
+    an automatic reviewer approve the escalation. The seat was also offered the
+    user's ChatGPT connectors, which --ignore-user-config alone leaves on."""
+    (tmp_path / "config.toml").write_text(
+        'model = "gpt-home"\nmodel_reasoning_effort = "medium"\n'
+        'approval_policy = "on-failure"\napprovals_reviewer = "auto_review"\n'
+        '[windows]\nsandbox = "elevated"\n'
+        '[mcp_servers.mail]\ncommand = "mail-server"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    captured = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        Path(cmd[cmd.index("--output-last-message") + 1]).write_text("ok", encoding="utf-8")
+        return _Proc(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(cli_mod.shutil, "which", lambda n: f"/usr/bin/{n}")
+    folder = tmp_path / "package"
+    folder.mkdir()
+    CliAdapter("codex", model="gpt-pinned").call(
+        role, "x", timeout_s=30, cwd=str(folder) if on_folder else None)
+
+    cmd = captured["cmd"]
+    disabled = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--disable"}
+    settings = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-c"}
+    assert {"--ignore-user-config", "--ignore-rules", "--ephemeral"} <= set(cmd)
+    assert {"apps", "plugins", "hooks"} <= disabled
+    assert {"approval_policy=never", "agents.enabled=false"} <= settings
+    assert cmd[cmd.index("--sandbox") + 1] == sandbox
+    # Only a seat given a folder to work on has any use for a shell.
+    assert ("shell_tool" in disabled) is not on_folder
+    # What the seat still needs from the user's config, and nothing more.
+    assert {"model_reasoning_effort=medium", "windows.sandbox=elevated"} <= settings
+    assert cmd[cmd.index("-m") + 1] == "gpt-pinned"
+    assert not any("mail" in arg or "auto_review" in arg for arg in cmd)
+
+
 def test_claude_without_images_uses_plain_json(stub_run):
     calls = stub_run(_Proc(stdout=json.dumps({"is_error": False, "result": "hi"})))
     CliAdapter("claude").call(Role.researcher, "x", timeout_s=30)  # no images

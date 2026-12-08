@@ -2,7 +2,7 @@
 
 ## December 8 safety assessment
 
-Three places where model-written code or a model seat reached further than the
+Four places where model-written code or a model seat reached further than the
 governance boundary allows, none of them needing an approval.
 
 - **GO8-036 - The smoke test runs model-written JavaScript unconfined**
@@ -26,6 +26,18 @@ governance boundary allows, none of them needing an approval.
   - `--tools ""` removes only built-in tools, so hooks, skills and connectors
     still loaded, adding about 100k tokens to a one-word call.
   - Resolution: the seat runs with `--safe-mode --no-session-persistence`.
+
+- **GO8-039 - The Codex seat loads the user's own Codex setup**
+  - Status: fixed on 2026-12-08.
+  - A personal config with an automatic approval reviewer let a live
+    `--sandbox read-only` seat write outside its sandbox. The seat was also
+    offered account connectors, computer control and sub-agents.
+  - Resolution: the seat ignores the user's config, never escalates, and has
+    connectors, plugins, hooks, skills, web search and sub-agents off. Only the
+    model, reasoning effort and Windows sandbox mode carry over. A seat given no
+    folder to work on has no shell.
+  - Remaining: a seat reviewing or authoring in a folder can still read files
+    elsewhere on the disk, because Codex's sandbox restricts writes, not reads.
 
 ## September 18 Escoffier PDF benchmark
 

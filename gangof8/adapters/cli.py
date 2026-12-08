@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 from typing import Optional
 
@@ -45,6 +46,45 @@ from ..registry import AdapterResult, AgentCallStopped, AgentError
 # seat was offered 92 tools, Gmail send among them, and carried ~100k tokens of
 # setup per call. Login and model selection still work in safe mode.
 _CLAUDE_ISOLATION = ["--tools", "", "--safe-mode", "--no-session-persistence"]
+
+# Codex has no safe mode, so each door is closed by name. Ignoring the user's
+# config is not enough: ChatGPT connectors (Gmail, Stripe, ...) belong to the
+# account, and skills and sub-agents are on by default. Approval "never" matters
+# most: a user config with an automatic approval reviewer let a live "read-only"
+# seat write outside its sandbox. An unknown --disable name stops the seat with
+# a clear error, which is the safe way for a future Codex to disagree.
+_CODEX_ISOLATION = [
+    "--ignore-user-config", "--ignore-rules", "--ephemeral",
+    "--disable", "apps", "--disable", "plugins", "--disable", "hooks",
+    "--disable", "goals", "--disable", "image_generation",
+    "-c", "approval_policy=never", "-c", "web_search=disabled",
+    "-c", "agents.enabled=false",
+    "-c", "skills.include_instructions=false", "-c", "skills.bundled.enabled=false",
+]
+# Even the read-only sandbox can read the whole disk, so a seat that was given
+# no folder to work on gets no shell or file viewer either.
+_CODEX_NO_SHELL = ["--disable", "shell_tool", "--disable", "unified_exec",
+                   "--disable", "view_image"]
+
+
+def _codex_kept_settings() -> list[str]:
+    """The few settings a seat still needs from the config it ignores: the
+    user's model and effort, and the Windows sandbox mode, without which Codex
+    refuses every command, even inside the folder it was given."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        user = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    kept = {
+        "model": user.get("model"),
+        "model_reasoning_effort": user.get("model_reasoning_effort"),
+        "windows.sandbox": (user.get("windows") or {}).get("sandbox"),
+    }
+    return [arg for key, value in kept.items()
+            if re.fullmatch(r"[\w./:-]+", str(value or ""))
+            for arg in ("-c", f"{key}={value}")]
+
 
 _OPAQUE_SUFFIXES = {
     ".7z", ".avi", ".docx", ".gif", ".gz", ".ico", ".jpeg", ".jpg",
@@ -696,15 +736,18 @@ class CliAdapter:
         try:
             # --skip-git-repo-check: codex refuses to run outside a "trusted"
             # (git) directory, and we deliberately run every CLI from a neutral
-            # EMPTY dir (see _neutral_cwd) — codex has no tools enabled here, so
-            # the trust check protects nothing and only kills the seat.
+            # EMPTY dir (see _neutral_cwd) — codex is isolated here, so the
+            # trust check protects nothing and only kills the seat.
             writable = bool(
                 self._cwd_override
                 and role in {Role.code_generator, Role.implementer}
             )
             cmd = ["codex", "exec", "--color", "never", "--skip-git-repo-check",
                    "--sandbox", "workspace-write" if writable else "read-only",
-                   "--output-last-message", outfile]
+                   "--output-last-message", outfile,
+                   *_CODEX_ISOLATION, *_codex_kept_settings()]
+            if not self._cwd_override:
+                cmd += _CODEX_NO_SHELL
             if self.model:
                 cmd += ["-m", self.model]
             for img in images or []:

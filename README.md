@@ -950,7 +950,9 @@ handler, including when resuming older persisted sessions.
   Model-written scripts run confined, with no file, program or network access;
   without a Node that can do this, those checks are skipped
 - For the real backend: one or more supported model CLIs installed on `PATH`
-  and authenticated
+  and authenticated. The Claude and Codex seats use your login but not your
+  personal setup (connectors, plugins, hooks, skills); Codex keeps only your
+  model, reasoning effort and Windows sandbox mode
 - For optional API seats: an OpenRouter API key
 
 Create a virtual environment and install the project:
