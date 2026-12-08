@@ -40,8 +40,8 @@ node --check gangof8/static/dashboard-utils.js
 node --check gangof8/static/app.js
 ```
 
-GitHub Actions runs the Ruff correctness checks and the full test suite for
-pull requests and changes to `main`.
+GitHub Actions runs the same checks on Ubuntu and Windows for pull requests and
+changes to `main`.
 
 ## Running the dashboard
 
@@ -60,8 +60,8 @@ Double-click launchers are provided for all three platforms (all default to
   double-click by default.
 
 All variants bind to `127.0.0.1:8790` and only one instance can hold that
-port at a time; the background/no-window variants free the port from any
-previous instance before starting.
+port at a time; launching again opens the running dashboard. To load changed
+code, stop and launch again.
 
 ### Cross-platform path handling
 
@@ -105,11 +105,15 @@ terminal package state.
 
 ## Module boundaries
 
-- `service.py` wires storage, configuration, adapter registration, background
-  work, and session APIs.
-- `loop.py` owns bounded panel rounds, delegation, artifact delivery, and the
-  repair loop. Parsing model-authored artifact contracts is isolated in
-  `artifacts.py`.
+- `service.py` holds `GangOf8Service`: storage, background work, sessions and
+  approvals. Its other methods live in one base class per subject: `seat_setup.py`,
+  `routing.py`, `followups.py`, `cleanup.py`, and `goal_planning.py`,
+  `goal_packages.py`, `goal_release.py` and `goal_progress.py` for planned builds.
+- `loop.py` takes one run from request to result. It uses `package_work.py`,
+  `best_of.py`, `run_actions.py`, `delegation.py`, `peer_review.py`,
+  `run_context.py` and `agent_calls.py`, which never import `loop.py`. Parsing
+  model-authored artifact contracts is isolated in `artifacts.py`.
+- A test that replaces a function must replace it in the module that calls it.
 - `runtime_diagnostics.py` derives redacted setup information without coupling
   diagnostics to the service implementation.
 - `reporting.py` produces user-facing timeline, council-health, and run-summary

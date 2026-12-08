@@ -11,7 +11,7 @@ with no marker is left untouched (no extra agent call).
 
 import pytest
 
-from gangof8 import config, executor, loop
+from gangof8 import config, delegation, executor, loop, rounds
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import Contribution, Council, CouncilMember, Role, Session
@@ -78,7 +78,7 @@ def test_resolved_read_recalls_agent_with_content(tmp_path, store, governance, s
     contribution = _contribution(Role.researcher, "I need the data.\nSKILL: read_file data.txt")
     call, prompts = _recording_call()
 
-    out = loop._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
 
     assert out.content == "informed answer", "agent is re-called; informed answer replaces the request"
     assert len(prompts) == 1, "exactly one re-call"
@@ -99,7 +99,7 @@ def test_search_project_request_maps_query_arg(tmp_path, store, governance, sess
     contribution = _contribution(Role.researcher, "Let me look first.\nSKILL: search_project fastapi")
     call, prompts = _recording_call()
 
-    loop._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
 
     assert "main.py:1:" in prompts[0], "search result (path:line) is fed back to the agent"
     act = [a for a in session.proposed_actions if a.kind == "search_project"][0]
@@ -114,7 +114,7 @@ def test_no_marker_is_a_noop(tmp_path, store, governance, session):
     def call(member, prompt):  # must not be invoked
         raise AssertionError("agent should not be re-called when no skill is requested")
 
-    out = loop._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
     assert out is contribution
     assert session.proposed_actions == []
 
@@ -135,7 +135,7 @@ def test_chained_requests_resolve_across_recalls(tmp_path, store, governance, se
         prompts.append(prompt)
         return _contribution(m.role, next(replies))
 
-    out = loop._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "ORIGINAL", contribution, call, governance, store)
 
     assert out.content == "final synthesis"
     assert len(prompts) == 2
@@ -161,7 +161,7 @@ def test_authored_candidate_survives_a_later_stub(tmp_path, store, governance, s
     def call(m, prompt):  # post-read reply re-asks (repeat) and carries NO file
         return _contribution(m.role, "SKILL: read_file src.txt")
 
-    out = loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "ARTIFACT: story.txt" in out.content, "authored candidate is preserved"
     assert not loop.rounds.reply_is_stub(out.content, skills_resolved=True), \
         "a reply that authored a file is not a stub"
@@ -178,7 +178,7 @@ def test_refined_artifact_supersedes_the_earlier_one(tmp_path, store, governance
     def call(m, prompt):
         return _contribution(m.role, "ARTIFACT: story.txt\nDRAFT TWO (revised)\n")
 
-    out = loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "DRAFT TWO" in out.content and "DRAFT ONE" not in out.content
 
 
@@ -198,7 +198,7 @@ def test_chain_is_bounded(tmp_path, store, governance, session):
         prompts.append(prompt)
         return _contribution(m.role, f"SKILL: read_file f{next(n)}.txt")
 
-    out = loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert len(prompts) == turns + 1
     assert "context-gathering phase is now complete" in prompts[-1]
     assert "SKILL" in out.content, "the unresolved request comes back for the stub check"
@@ -216,7 +216,7 @@ def test_repeated_request_ends_the_chain(tmp_path, store, governance, session):
         prompts.append(prompt)
         return _contribution(m.role, "Still thinking.\nSKILL: read_file a.txt")
 
-    out = loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    out = delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert len(prompts) == 1, "one re-call; the all-repeats reply ends the chain"
     executed = [a for a in session.proposed_actions if a.status == "executed"]
     assert len(executed) == 1
@@ -231,7 +231,7 @@ def test_unknown_skill_is_fed_back(tmp_path, store, governance, session):
     contribution = _contribution(Role.researcher, "SKILL: frobnicate whatever")
     call, prompts = _recording_call()
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "unknown skill" in prompts[0]
     assert not any(a.status == "executed" for a in session.proposed_actions)
 
@@ -245,7 +245,7 @@ def test_reads_are_open_to_every_seat(tmp_path, store, governance, session):
     contribution = _contribution(Role.critic, "SKILL: read_file data.txt")
     call, prompts = _recording_call()
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "the evidence" in prompts[0]
     assert any(a.status == "executed" for a in session.proposed_actions)
     assert session.approvals == [], "reads never create approvals"
@@ -258,7 +258,7 @@ def test_non_read_skill_is_refused_midround(tmp_path, store, governance, session
     contribution = _contribution(Role.implementer, "SKILL: write_file out.md")
     call, prompts = _recording_call()
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "it changes state" in prompts[0]
     assert "ARTIFACT/EDIT/PROMOTE" in prompts[0]
     assert session.approvals == [], "write_file is not gated mid-round; it is just refused"
@@ -266,7 +266,7 @@ def test_non_read_skill_is_refused_midround(tmp_path, store, governance, session
 
 
 def test_requests_are_capped_per_turn(tmp_path, store, governance, session):
-    cap = loop._skill_request_cap(session)
+    cap = delegation._skill_request_cap(session)
     for i in range(1, cap + 2):
         _seed(tmp_path, session, f"f{i}.txt", f"body {i}")
     member = _member(Role.researcher)
@@ -274,7 +274,7 @@ def test_requests_are_capped_per_turn(tmp_path, store, governance, session):
     contribution = _contribution(Role.researcher, content)
     call, prompts = _recording_call()
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     executed = [a for a in session.proposed_actions if a.status == "executed"]
     assert len(executed) == cap
 
@@ -295,7 +295,7 @@ def test_delegation_grants_specific_talent(store, session):
         Role.lead: "ARTIFACT: index.html\n<html></html>",
     })
 
-    out = loop._resolve_delegations(
+    out = delegation._resolve_delegations(
         session, council, lead, "ORIGINAL", contribution, call, Governance(store), store
     )
 
@@ -312,7 +312,7 @@ def test_delegation_to_unavailable_talent_is_refused(store, session):
     contribution = _contribution(Role.lead, "DELEGATE: governance - do the whole thing")
     call, calls = _role_recording_call({Role.lead: "continuing"})
 
-    out = loop._resolve_delegations(
+    out = delegation._resolve_delegations(
         session, council, lead, "ORIGINAL", contribution, call, Governance(store), store
     )
 
@@ -332,18 +332,18 @@ _LIST_AD = "with a line 'SKILL: list_dir"
 
 def test_skill_hints_advertise_read_only_with_files_and_allowed_role(session):
     # no files → not advertised (no "Available now")
-    assert "Available now:" not in loop._skill_hints(session, Role.lead, [])
+    assert "Available now:" not in rounds._skill_hints(session, Role.lead, [])
     # files + allowed role → advertised with the filename
-    p = loop._skill_hints(session, Role.lead, ["notes.md"])
+    p = rounds._skill_hints(session, Role.lead, ["notes.md"])
     assert _READ_AD in p and "notes.md" in p
     # discovery is open to every seat now — critic and panelist included
-    assert _READ_AD in loop._skill_hints(session, Role.critic, ["notes.md"])
-    assert _READ_AD in loop._skill_hints(session, Role.panelist, ["notes.md"])
+    assert _READ_AD in rounds._skill_hints(session, Role.critic, ["notes.md"])
+    assert _READ_AD in rounds._skill_hints(session, Role.panelist, ["notes.md"])
 
 
 def test_skill_hints_advertise_list_dir_when_workspace_bound(session, tmp_path):
     # no workspace/established → list_dir not advertised (nothing to enumerate)
-    assert _LIST_AD not in loop._skill_hints(session, Role.lead, [])
+    assert _LIST_AD not in rounds._skill_hints(session, Role.lead, [])
     # workspace bound + allowed role → advertised so the lead can DISCOVER files
     session.workspace_root = str(tmp_path)
-    assert _LIST_AD in loop._skill_hints(session, Role.lead, [])
+    assert _LIST_AD in rounds._skill_hints(session, Role.lead, [])

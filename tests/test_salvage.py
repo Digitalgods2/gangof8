@@ -2,7 +2,7 @@
 CLI times out authoring a big single-file game), recover the complete file a
 panelist pasted inline instead of shipping nothing."""
 
-from gangof8 import loop
+from gangof8 import best_of
 from gangof8.logstore import LogStore
 from gangof8.models import Contribution, Role, Session, SessionStatus, Task
 from gangof8.registry import AdapterResult, AgentError
@@ -27,7 +27,7 @@ def test_best_panel_artifact_extracts_fenced_file():
     s.contributions.append(Contribution(
         round=0, role=Role.panelist, agent="glm",
         content="Here is the game:\n```html\n" + _html() + "\n```\nOpen it to play."))
-    art = loop._best_panel_artifact(s)
+    art = best_of._best_panel_artifact(s)
     assert art is not None
     agent, fn, body = art
     assert agent == "glm"
@@ -46,7 +46,7 @@ def test_best_panel_artifact_picks_largest_and_ignores_lead():
     # a lead contribution is never salvaged from (only panel seats)
     s.contributions.append(Contribution(round=0, role=Role.lead, agent="claude",
                                         content="```html\n" + _html(2000) + "\n```"))
-    agent, fn, body = loop._best_panel_artifact(s)
+    agent, fn, body = best_of._best_panel_artifact(s)
     assert agent == "qwen"          # larger of the two PANEL artifacts
     assert fn == "game.html"
 
@@ -55,7 +55,7 @@ def test_best_panel_artifact_none_when_no_real_file():
     s = _session("answer a question")
     s.contributions.append(Contribution(round=0, role=Role.panelist, agent="glm",
                                         content="I think the answer is 42. ```py\nx=1\n```"))
-    assert loop._best_panel_artifact(s) is None   # tiny snippet, not a deliverable
+    assert best_of._best_panel_artifact(s) is None   # tiny snippet, not a deliverable
 
 
 def test_salvage_rejects_patch_snippets_on_a_revision(tmp_path):
@@ -72,13 +72,13 @@ def test_salvage_rejects_patch_snippets_on_a_revision(tmp_path):
         content="Great idea. Near the top add:\n```js\nconst SPEED={slow:1,med:2,fast:3};\n```\n"
                 "Then in the loop gate movement:\n```js\nif (t-last>SPEED[mode]) move();\n```\n"
                 "This keeps rendering smooth. " + "More detail. " * 200))
-    assert loop._best_panel_artifact(s) is None
+    assert best_of._best_panel_artifact(s) is None
     store = LogStore(tmp_path / "data")
     s2 = _session("make it slower")
     s2.established_root = str(est)
     s2.contributions.append(Contribution(round=0, role=Role.panelist, agent="qwen",
         content="```js\nconst x=1;\n```"))
-    loop._salvage_from_panel(s2, store)
+    best_of._salvage_from_panel(s2, store)
     assert not s2.proposed_actions   # nothing salvaged, no output.txt
 
 
@@ -87,7 +87,7 @@ def test_salvage_creates_write_and_promote(tmp_path):
     s = _session("build a single file game.html")
     s.contributions.append(Contribution(round=0, role=Role.panelist, agent="qwen",
                                         content="```html\n" + _html() + "\n```"))
-    loop._salvage_from_panel(s, store)
+    best_of._salvage_from_panel(s, store)
     kinds = [a.kind for a in s.proposed_actions]
     assert kinds.count("write_file") == 1 and kinds.count("promote") == 1
     wf = next(a for a in s.proposed_actions if a.kind == "write_file")

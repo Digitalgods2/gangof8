@@ -8,7 +8,7 @@ defects.
 
 import pytest
 
-from gangof8 import config, loop, rounds, smoke
+from gangof8 import best_of, config, rounds, run_actions, smoke
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import (Classification, Complexity, Council,
@@ -85,7 +85,7 @@ def test_collect_candidates_only_namespaced_panel_files(session):
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="game.html", content="x", args={"filename": "game.html", "content": "x"}))
     _candidate(session, "qwen", "game.html", "   ")
-    cands = loop._collect_candidates(session)
+    cands = best_of._collect_candidates(session)
     assert sorted(c["agent"] for c in cands) == ["codex", "gemini"]
 
 
@@ -97,7 +97,7 @@ def test_dominant_base_group_prefers_established_revision_name(tmp_path, session
     _candidate(session, "codex", "index.html", STRONG)
     _candidate(session, "gemini", "index.html", WEAK)
     _candidate(session, "kimi", "centipede.html", STRONG)  # a different base name
-    group = loop._dominant_base_group(session, loop._collect_candidates(session))
+    group = best_of._dominant_base_group(session, best_of._collect_candidates(session))
     assert {c["base"] for c in group} == {"index.html"}, "the revision target wins the group"
 
 
@@ -111,7 +111,7 @@ def test_divergent_single_file_names_are_all_judged(session):
     _candidate(session, "ccc", "Big Ride.txt", "story C" * 20)
     _candidate(session, "ddd", "Big Ride.txt", "story D" * 20)
     _candidate(session, "eee", "Big Ride.txt", "story E" * 20)
-    judged, dropped = loop._candidate_pool(session, loop._collect_candidates(session))
+    judged, dropped = best_of._candidate_pool(session, best_of._collect_candidates(session))
     assert dropped == []
     assert len(judged) == 5
 
@@ -123,7 +123,7 @@ def test_multi_file_project_falls_back_to_dominant_group(session):
     _candidate(session, "aaa", "index.html", STRONG)
     _candidate(session, "aaa", "styles.css", "body{color:red}")  # aaa = two files
     _candidate(session, "bbb", "index.html", WEAK)
-    judged, dropped = loop._candidate_pool(session, loop._collect_candidates(session))
+    judged, dropped = best_of._candidate_pool(session, best_of._collect_candidates(session))
     assert {c["base"] for c in judged} == {"index.html"}
     assert {c["base"] for c in dropped} == {"styles.css"}
 
@@ -171,7 +171,7 @@ def test_winner_is_highest_scored_and_ships(session, store):
     council, call, lead_call = _bon(
         session, judges, "SCORE Candidate 1: 3\nSCORE Candidate 2: 9\nWINNER: Candidate 2")
 
-    out = loop._run_best_of_n(session, council, judges, call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, lead_call, store)
 
     assert out["agent"] == "zzz" and out["file"] == "game.html"
     assert out["judges"] == 2 and out["candidates"] == 2
@@ -198,7 +198,7 @@ def test_verification_fails_a_web_file_that_does_not_run(tmp_path, session, stor
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="broken.html", status="executed", result_path=str(broken),
         args={"filename": "broken.html"}))
-    assert loop._verify_artifact_outputs(session, store, require_file=True) is False
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True) is False
     assert any("does not run" in u for u in session.unresolved)
 
     good = tmp_path / "good.html"
@@ -208,14 +208,14 @@ def test_verification_fails_a_web_file_that_does_not_run(tmp_path, session, stor
         session_id=s2.session_id, kind="write_file", role=Role.implementer,
         filename="good.html", status="executed", result_path=str(good),
         args={"filename": "good.html"}))
-    assert loop._verify_artifact_outputs(s2, store, require_file=True) is True
+    assert run_actions._verify_artifact_outputs(s2, store, require_file=True) is True
 
 
 def test_too_few_candidates_falls_back(session, store):
     _candidate(session, "solo", "game.html", STRONG)  # only one
     judges = [CouncilMember(role=Role.panelist, agent="j1")]
     council, call, lead_call = _bon(session, judges, "SCORE Candidate 1: 9\nWINNER: Candidate 1")
-    assert loop._run_best_of_n(session, council, judges, call, lead_call, store) is None
+    assert best_of._run_best_of_n(session, council, judges, call, lead_call, store) is None
     assert not any(a.role == Role.implementer for a in session.proposed_actions)
 
 
@@ -246,7 +246,7 @@ def test_integration_offer_rides_the_chair_pass_and_is_runtime_validated(session
                      "ARTIFACT: game.html\n" + STRONG.replace("extra=2", "extra=3")),
         )
 
-    wi, content, applied, action, proposal = loop._chair_finish(
+    wi, content, applied, action, proposal = best_of._chair_finish(
         session, ordered, agg, votes, defects, 1, call, store)
     assert wi == 1 and action == "chair ratified the vote"
     assert proposal is not None
@@ -269,7 +269,7 @@ def test_integration_rejects_a_broken_merge(session, store):
                      "ARTIFACT: game.html\n" + BROKEN),
         )
 
-    wi, content, applied, action, proposal = loop._chair_finish(
+    wi, content, applied, action, proposal = best_of._chair_finish(
         session, ordered, agg, votes, defects, 1, call, store)
     assert proposal is None, "a merge that fails the runtime gate is not offered"
     assert wi == 1 and content == STRONG, "the ratified winner still ships"
@@ -298,7 +298,7 @@ def test_integration_resolves_a_read_skill_before_deciding(session, store, tmp_p
                      + STRONG.replace("extra=2", "extra=3")),
         )
 
-    wi, content, applied, action, proposal = loop._chair_finish(
+    wi, content, applied, action, proposal = best_of._chair_finish(
         session, ordered, agg, votes, defects, 1, call, store,
         governance=Governance(store))
     assert proposal is not None
@@ -328,7 +328,7 @@ def test_goal_milestone_never_pauses_for_integration(store):
                      "ARTIFACT: game.html\n" + STRONG.replace("extra=2", "extra=3")),
         )
 
-    wi, content, applied, action, proposal = loop._chair_finish(
+    wi, content, applied, action, proposal = best_of._chair_finish(
         s, ordered, agg, votes, defects, 1, call, store)
     assert "SYNERGY" not in seen["prompt"], "goal milestones don't invite merge offers"
     assert proposal is None, "…and never surface one (no mid-goal human gate)"
@@ -355,7 +355,7 @@ def test_unanimous_first_wave_skips_remaining_judges(session, store):
         return Contribution(round=0, role=member.role, agent=member.agent,
                             content="SCORE Candidate 1: 3\nSCORE Candidate 2: 9\nWINNER: Candidate 2")
 
-    ordered, agg, votes, defects, judged = loop._score_candidates(
+    ordered, agg, votes, defects, judged = best_of._score_candidates(
         session, judges, _judge_group(), call, store)
     assert judged == config.JUDGE_FIRST_WAVE
     assert len(called) == config.JUDGE_FIRST_WAVE, "unanimity stopped the vote early"
@@ -372,7 +372,7 @@ def test_split_first_wave_convenes_every_judge(session, store):
         return Contribution(round=0, role=member.role, agent=member.agent,
                             content=f"SCORE Candidate 1: 5\nSCORE Candidate 2: 6\nWINNER: Candidate {pick}")
 
-    ordered, agg, votes, defects, judged = loop._score_candidates(
+    ordered, agg, votes, defects, judged = best_of._score_candidates(
         session, judges, _judge_group(), call, store)
     assert len(called) == 5, "a split vote runs the full bench"
     assert judged == 5 and votes[1] == 1 and votes[2] == 4
@@ -393,7 +393,7 @@ def test_lone_surviving_judge_does_not_early_stop(session, store):
         return Contribution(round=0, role=member.role, agent=member.agent,
                             content="SCORE Candidate 1: 3\nSCORE Candidate 2: 9\nWINNER: Candidate 2")
 
-    ordered, agg, votes, defects, judged = loop._score_candidates(
+    ordered, agg, votes, defects, judged = best_of._score_candidates(
         session, judges, _judge_group(), call, store)
     assert len(called) == 4, "a 1-vote 'unanimous' wave still convenes the rest"
     assert judged == 2
@@ -403,7 +403,7 @@ def test_build_summary_uses_medium_confidence_after_council_drop(session, store,
     delivered = tmp_path / "out.txt"
     delivered.write_text("done", encoding="utf-8")
     session.unresolved.append("panel seat 'claude' dropped this round: not logged in")
-    final = loop._build_summary_final(session, [ProposedAction(
+    final = run_actions._build_summary_final(session, [ProposedAction(
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="out.txt", status="executed", result_path=str(delivered),
     )])
@@ -414,7 +414,7 @@ def test_build_summary_uses_medium_confidence_after_preflight_exclusion(session,
     delivered = tmp_path / "out.txt"
     delivered.write_text("done", encoding="utf-8")
     session.unresolved.append("panel seat 'claude' unavailable before run: not logged in")
-    final = loop._build_summary_final(session, [ProposedAction(
+    final = run_actions._build_summary_final(session, [ProposedAction(
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="out.txt", status="executed", result_path=str(delivered),
     )])
@@ -431,7 +431,7 @@ def test_all_judges_failing_falls_back(session, store):
     def call(member, prompt, timeout_s=None):
         return Contribution(round=0, role=member.role, agent=member.agent, content="garbage")
 
-    assert loop._run_best_of_n(session, council, judges, call, lead_call, store) is None
+    assert best_of._run_best_of_n(session, council, judges, call, lead_call, store) is None
 
 
 def _chaired(session, judges, judge_reply, chair_reply, lead_agent="claude"):
@@ -470,7 +470,7 @@ def test_judges_are_shown_runtime_evidence(session, store):
     def codifier_call(m, p):
         return Contribution(round=0, role=m.role, agent=m.agent, content="RATIFY: Candidate 2\nDEFECT: none")
 
-    loop._run_best_of_n(session, council, judges, call, codifier_call, store)
+    best_of._run_best_of_n(session, council, judges, call, codifier_call, store)
     assert "RUNTIME" in seen.get("prompt", ""), "the judge prompt carries per-candidate runtime evidence"
 
 
@@ -502,7 +502,7 @@ def test_chair_work_runs_on_the_codifier_summarizer(session, store):
                                     "EDIT: game.html\n<<<<<<< OLD\nvar extra=2;\n"
                                     "=======\nvar reviewed=2;\n>>>>>>> NEW\n")
 
-    out = loop._run_best_of_n(session, council, judges, call, codifier_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, codifier_call, store)
     assert codifier_agents == ["gemini"], \
         "the chair's review AND fix ran as ONE call on the summarizer/codifier"
     assert out["fixes"] == 1
@@ -521,7 +521,7 @@ def test_chair_ratifies_the_vote(session, store):
     council, call, lead_call = _chaired(
         session, judges, "SCORE Candidate 1: 3\nSCORE Candidate 2: 9\nWINNER: Candidate 2",
         chair_reply="RATIFY: Candidate 2\nDEFECT: none")
-    out = loop._run_best_of_n(session, council, judges, call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, lead_call, store)
     assert out["agent"] == "zzz" and out["chair"] == "chair ratified the vote"
     shipped = next(a for a in session.proposed_actions
                    if a.kind == "write_file" and a.role == Role.implementer)
@@ -539,7 +539,7 @@ def test_chair_overrides_the_vote_to_the_runner_up(session, store):
     council, call, lead_call = _chaired(
         session, judges, "SCORE Candidate 1: 3\nSCORE Candidate 2: 9\nWINNER: Candidate 2",
         chair_reply="OVERRIDE: Candidate 1 - the vote winner has a subtle off-by-one the judges missed")
-    out = loop._run_best_of_n(session, council, judges, call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, lead_call, store)
     assert out["agent"] == "aaa", "chair overrode to the runner-up"
     assert "overrode" in out["chair"]
     shipped = next(a for a in session.proposed_actions
@@ -574,7 +574,7 @@ def test_chair_recovers_when_every_candidate_crashes(session, store):
                                     "grid[0].y = 2;\n=======\nvar grid=[[0]];\n"
                                     "grid[0][0] = 2;\n>>>>>>> NEW\n")
 
-    out = loop._run_best_of_n(session, council, [], call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, [], call, lead_call, store)
     assert out is not None, "chair recovered rather than failing"
     assert "chair recovered" in out["chair"]
     assert out["agent"].startswith("big")
@@ -598,11 +598,11 @@ def test_verification_failure_enters_bounded_artifact_repair(session, store):
         return Contribution(round=0, role=Role.lead, agent="repair",
                             content="ARTIFACT: app.js\nvar answer = 42;\n")
 
-    repaired = loop._repair_artifact_failure(
+    repaired = run_actions._repair_artifact_failure(
         session, SessionManager(store), Governance(store), store, repair_call)
     assert repaired is True
     assert session.artifact_repair_attempts == 1
-    assert loop._verify_artifact_outputs(session, store, require_file=True) is True
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True) is True
     assert any(a.kind == "write_file" and a.role == Role.implementer
                and a.status == "executed" for a in session.proposed_actions)
 
@@ -632,7 +632,7 @@ def test_package_repair_stays_with_owner_and_exact_contract_path(session, store)
                      "END_ARTIFACT\n"),
         )
 
-    assert loop._repair_artifact_failure(
+    assert run_actions._repair_artifact_failure(
         session, SessionManager(store), Governance(store), store, repair_call)
     assert seen["agent"] == "claude"
     assert "Target file: src/games/asteroids.js" in seen["prompt"]
@@ -652,7 +652,7 @@ def test_broken_candidate_disqualified_sole_runner_wins(session, store):
     # judges would be TEMPTED to pick the broken one, but it never reaches them
     council, call, lead_call = _bon(session, judges,
                                     "SCORE Candidate 1: 9\nWINNER: Candidate 1")
-    out = loop._run_best_of_n(session, council, judges, call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, lead_call, store)
     assert out["agent"] == "works", "the crasher can't win; the runner ships"
     assert out["judges"] == 0, "sole survivor — no vote needed"
     shipped = next(a for a in session.proposed_actions
@@ -665,7 +665,7 @@ def test_all_candidates_broken_returns_none(session, store):
     _candidate(session, "b", "game.html", BROKEN)
     judges = [CouncilMember(role=Role.panelist, agent="j1")]
     council, call, lead_call = _bon(session, judges, "SCORE Candidate 1: 9\nWINNER: Candidate 1")
-    assert loop._run_best_of_n(session, council, judges, call, lead_call, store) is None
+    assert best_of._run_best_of_n(session, council, judges, call, lead_call, store) is None
     assert not any(a.role == Role.implementer for a in session.proposed_actions)
 
 
@@ -688,7 +688,7 @@ def test_winner_gets_surgical_fixes_when_defects_flagged(session, store):
                             content="EDIT: game.html\n<<<<<<< OLD\nvar extra=2;\n"
                                     "=======\nvar reviewed=2;\n>>>>>>> NEW\n")
 
-    out = loop._run_best_of_n(session, council, judges, call, lead_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, lead_call, store)
     assert out["fixes"] == 1
     shipped = next(a for a in session.proposed_actions
                    if a.kind == "write_file" and a.role == Role.implementer)
@@ -753,7 +753,7 @@ def test_finish_pass_with_no_edits_surfaces_unaddressed_defects(session, store):
         return Contribution(round=0, role=member.role, agent=member.agent,
                             content="SKILL: read_file Splash.txt")
 
-    out = loop._run_best_of_n(session, council, judges, call, codifier_call, store)
+    out = best_of._run_best_of_n(session, council, judges, call, codifier_call, store)
     assert out["fixes"] == 0
     shipped = next(a for a in session.proposed_actions
                    if a.kind == "write_file" and a.role == Role.implementer)

@@ -145,7 +145,7 @@ def test_the_keyboard_opens_rows_and_closes_dialogs(page, svc):
 
 
 def test_a_seat_that_is_not_set_up_says_what_it_needs(page, svc, monkeypatch):
-    monkeypatch.setattr("gangof8.service.cli_available", lambda seat: seat == "claude")
+    monkeypatch.setattr("gangof8.seat_setup.cli_available", lambda seat: seat == "claude")
     monkeypatch.setattr(svc.secrets, "has", lambda name: False)
     page.goto(page.home)
     page.wait_for_selector("#aiSeatToggles label.missing")

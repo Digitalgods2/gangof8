@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from gangof8 import artifacts, loop
+from gangof8 import artifacts, best_of
 from gangof8.models import Session, Task
 
 
@@ -259,7 +259,7 @@ def test_declared_output_extension_beats_prose_scraped_from_inputs():
         required_files=["Escoffier.pdf"],
     )
 
-    assert loop._candidate_artifact_problem(session, "Escoffier.pdf") == ""
+    assert best_of._candidate_artifact_problem(session, "Escoffier.pdf") == ""
 
 
 def test_input_extension_is_still_refused_when_it_is_not_the_declared_output():
@@ -270,7 +270,7 @@ def test_input_extension_is_still_refused_when_it_is_not_the_declared_output():
         required_files=["Escoffier.pdf"],
     )
 
-    problem = loop._candidate_artifact_problem(session, "Escoffier.json")
+    problem = best_of._candidate_artifact_problem(session, "Escoffier.json")
     assert ".pdf" in problem
 
 
@@ -282,8 +282,8 @@ def test_prose_heuristic_still_applies_when_nothing_was_declared():
                   text="Write the summary as report.md please"),
     )
 
-    assert loop._candidate_artifact_problem(session, "report.md") == ""
-    assert ".md" in loop._candidate_artifact_problem(session, "report.txt")
+    assert best_of._candidate_artifact_problem(session, "report.md") == ""
+    assert ".md" in best_of._candidate_artifact_problem(session, "report.txt")
 
 
 def test_begin_artifact_envelope_is_parsed_and_prose_is_not():

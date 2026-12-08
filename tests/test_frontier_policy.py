@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from gangof8 import config, goals, loop, rounds
+from gangof8 import agent_calls, best_of, config, goals, rounds
 from gangof8.artifacts import canonical_protocol_filename, parse_proposals
 from gangof8.logstore import LogStore
 from gangof8.models import (
@@ -48,7 +48,7 @@ def test_protocol_filenames_strip_all_outer_presentation_quotes():
 def test_frontier_implementation_has_bounded_package_deadline():
     session = _code_session()
     session.cli_timeouts = {"claude": 30}
-    assert loop._effective_agent_timeout(
+    assert agent_calls._effective_agent_timeout(
         session, "claude", config.FRONTIER_AUTHOR_TIMEOUT) == config.FRONTIER_AUTHOR_TIMEOUT
     assert config.FRONTIER_AUTHOR_TIMEOUT == 0
     assert config.PACKAGE_AUTHOR_DEADLINE == 2700
@@ -58,10 +58,10 @@ def test_frontier_implementation_has_bounded_package_deadline():
 def test_settings_timeout_never_caps_any_coding_stage():
     session = _code_session()
     session.cli_timeouts = {"claude": 320, "codex": 320, "gemini": 320}
-    assert loop._effective_agent_timeout(session, "claude", config.LEAD_TIMEOUT) == 0
-    assert loop._effective_agent_timeout(session, "codex", config.JUDGE_TIMEOUT) == 0
-    assert loop._effective_agent_timeout(session, "gemini", config.PANEL_AUTHOR_TIMEOUT) == 0
-    assert loop._effective_agent_timeout(session, "gemini", config.JUDGE_TIMEOUT) == 0
+    assert agent_calls._effective_agent_timeout(session, "claude", config.LEAD_TIMEOUT) == 0
+    assert agent_calls._effective_agent_timeout(session, "codex", config.JUDGE_TIMEOUT) == 0
+    assert agent_calls._effective_agent_timeout(session, "gemini", config.PANEL_AUTHOR_TIMEOUT) == 0
+    assert agent_calls._effective_agent_timeout(session, "gemini", config.JUDGE_TIMEOUT) == 0
 
 
 def test_substantial_build_auto_routes_but_small_fix_does_not():
@@ -163,8 +163,8 @@ def test_missing_frontier_candidate_is_a_hard_gate(tmp_path):
         args={"filename": "claude__game.html", "content": "<!doctype html><html></html>"},
     ))
     council = Council(members=[])
-    with pytest.raises(loop.QualityGateFailed, match="codex"):
-        loop._run_best_of_n(
+    with pytest.raises(agent_calls.QualityGateFailed, match="codex"):
+        best_of._run_best_of_n(
             session, council, [], lambda *args: None, lambda *args: None,
             LogStore(tmp_path),
         )
@@ -186,7 +186,7 @@ def test_independent_frontier_gate_requires_every_acceptance_id(tmp_path):
         ) + "\nVERDICT: PASS"
         return Contribution(round=0, role=member.role, agent=member.agent, content=body)
 
-    content, edits, verifier = loop._independent_frontier_release_gate(
+    content, edits, verifier = best_of._independent_frontier_release_gate(
         session, council, "gemini", "game.html",
         "<!doctype html><html><body><script>let paused=false;</script></body></html>",
         call, LogStore(tmp_path),
@@ -224,7 +224,7 @@ def test_release_check_falls_back_when_winner_and_chair_are_the_frontier(tmp_pat
         return Contribution(round=0, role=member.role, agent=member.agent, content=body)
 
     store = LogStore(tmp_path)
-    _, _, verifier = loop._independent_frontier_release_gate(
+    _, _, verifier = best_of._independent_frontier_release_gate(
         session, council, "codex", "report.txt", "the report", call, store)
     assert verifier == "gemini"
     assert "release_verifier_fallback" in store.session_log_path(
@@ -293,6 +293,23 @@ def test_compile_a_counted_pdf_auto_routes_but_small_asks_do_not():
     )
     assert not goals.should_auto_route("compile a short list of three facts about Paris")
     assert not goals.should_auto_route("generate a haiku")
+
+
+@pytest.mark.parametrize("ask", [
+    "Summarize this email for me and tell me what I need to answer.\n\n{}",
+    "Write a reply to this email:\n\n{}",
+    "What should I answer?\n\n{}",
+    "{}\n\nPlease translate this into French.",
+])
+def test_a_long_pasted_email_takes_the_lean_route(tmp_path, ask):
+    """GO8-068: the words of the email, and its length, started a build team."""
+    email = (
+        "Hi Sam,\nThe new web supplier will create the first file for the project on "
+        "Monday, and legal want to write to the customers about the service agreement. "
+        "We run multiple tests of the API integration in March.\n\n" * 9 + "Alex"
+    )
+    service = GangOf8Service(data_dir=tmp_path, panel=["claude", "codex", "gemini"])
+    assert service.preview_task(ask.format(email))["routing_decision"]["selected_route"] == "focused"
 
 
 def test_read_only_portfolio_report_does_not_auto_route_as_build():

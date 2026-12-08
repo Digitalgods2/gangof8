@@ -4,7 +4,7 @@ demand, and finishes a cut-off file by continuing it instead of re-drafting."""
 
 import pytest
 
-from gangof8 import executor, loop
+from gangof8 import agent_calls, artifacts, executor, loop, run_actions
 from gangof8.adapters.mock import MockAdapter
 from gangof8.logstore import LogStore
 from gangof8.models import Contribution, ProposedAction, Role, SessionStatus
@@ -26,16 +26,16 @@ def _draft_session(tmp_path, content: str):
 def test_looks_truncated_only_flags_unclosed_full_documents(tmp_path):
     big_js = tmp_path / "app.js"
     big_js.write_text("// module\n" + "const x = 1;\n" * 250 + "})();", encoding="utf-8", newline="")
-    assert big_js.stat().st_size > 2000 and loop._looks_truncated(big_js) is False, \
+    assert big_js.stat().st_size > 2000 and run_actions._looks_truncated(big_js) is False, \
         "a complete code file with no trailing newline must NOT look truncated"
 
     cut = tmp_path / "page.html"
     cut.write_text("<!doctype html><html><body>hi", encoding="utf-8")
-    assert loop._looks_truncated(cut) is True  # opened a doc, never closed it
+    assert run_actions._looks_truncated(cut) is True  # opened a doc, never closed it
 
     frag = tmp_path / "card.html"
     frag.write_text("<div class='card'>Hi</div>", encoding="utf-8")
-    assert loop._looks_truncated(frag) is False  # an intentional fragment
+    assert run_actions._looks_truncated(frag) is False  # an intentional fragment
 
 
 def test_verify_accepts_html_fragment_but_rejects_unclosed_doc(tmp_path):
@@ -45,7 +45,7 @@ def test_verify_accepts_html_fragment_but_rejects_unclosed_doc(tmp_path):
     s.proposed_actions.append(ProposedAction(
         session_id=s.session_id, kind="write_file", filename="card.html",
         status="executed", result_path=str(frag)))
-    assert loop._verify_artifact_outputs(s, store) is True  # fragment ok
+    assert run_actions._verify_artifact_outputs(s, store) is True  # fragment ok
 
     store2, s2 = _draft_session(tmp_path, "x")
     bad = tmp_path / "page2.html"
@@ -53,7 +53,7 @@ def test_verify_accepts_html_fragment_but_rejects_unclosed_doc(tmp_path):
     s2.proposed_actions.append(ProposedAction(
         session_id=s2.session_id, kind="write_file", filename="page2.html",
         status="executed", result_path=str(bad)))
-    assert loop._verify_artifact_outputs(s2, store2) is False  # unclosed full doc
+    assert run_actions._verify_artifact_outputs(s2, store2) is False  # unclosed full doc
 
 
 # --- Finding 3: prose 'Edit the ...' must not split a file body --------------
@@ -232,11 +232,11 @@ def test_specialist_consults_subagent_bounded_by_depth(tmp_path):
 def test_looks_truncated_detects_unclosed_html(tmp_path):
     good = tmp_path / "good.html"
     good.write_text("<html><body>hi</body></html>\n", encoding="utf-8")
-    assert loop._looks_truncated(good) is False
+    assert run_actions._looks_truncated(good) is False
 
     cut = tmp_path / "cut.html"
     cut.write_text("<html><body><p>start", encoding="utf-8")
-    assert loop._looks_truncated(cut) is True
+    assert run_actions._looks_truncated(cut) is True
 
 
 def test_clean_artifact_body_drops_fence_and_trailing_prose():
@@ -249,13 +249,13 @@ def test_clean_artifact_body_drops_fence_and_trailing_prose():
         "```\n"
         "Done. This is a complete, working single-file calendar. What it does: ...\n"
     )
-    body = loop._clean_artifact_body(raw, "index.html")
+    body = artifacts.clean_artifact_body(raw, "index.html")
     assert body.startswith("<!DOCTYPE html>")
     assert body.rstrip().endswith("</html>")
     assert "```" not in body
     assert "Done. This is a complete" not in body
     # a markdown file (no html markers) still strips a wrapping fence + keeps body
-    md = loop._clean_artifact_body("```markdown\n# Title\n\nbody\n```", "notes.md")
+    md = artifacts.clean_artifact_body("```markdown\n# Title\n\nbody\n```", "notes.md")
     assert md == "# Title\n\nbody"
 
 
@@ -264,15 +264,15 @@ def test_clean_artifact_body_preserves_a_readme_with_code_blocks():
     single fence) must be delivered verbatim — the extractor must never mangle its
     fences by treating the first block's opener as a wrapper (Finding 4)."""
     raw = "```bash\nnpm install\n```\n\nThen run:\n\n```js\nconsole.log(1);\n```\n"
-    body = loop._clean_artifact_body(raw, "README.md")
+    body = artifacts.clean_artifact_body(raw, "README.md")
     assert body == raw.strip()  # preserved exactly — not unwrapped, not truncated
 
 
 def test_clean_artifact_body_strips_a_clean_single_wrap():
     """A whole file wrapped in exactly one ```lang … ``` fence IS unwrapped."""
-    assert loop._clean_artifact_body("```python\nprint(1)\n```", "a.py") == "print(1)"
+    assert artifacts.clean_artifact_body("```python\nprint(1)\n```", "a.py") == "print(1)"
     # trailing prose after the single closing fence is dropped too
-    assert loop._clean_artifact_body(
+    assert artifacts.clean_artifact_body(
         "```python\nprint(1)\n```\nThat's the file.", "a.py") == "print(1)"
 
 
@@ -282,7 +282,7 @@ def test_clean_artifact_body_html_with_close_tag_in_a_js_string():
         "<!DOCTYPE html><html><body><script>var s = \"</html>\";</script></body></html>\n"
         "\n```\nsome trailing notes\n"
     )
-    body = loop._clean_artifact_body(raw, "index.html")
+    body = artifacts.clean_artifact_body(raw, "index.html")
     assert body.endswith("</html>")
     assert "trailing notes" not in body
     assert 'var s = "</html>"' in body  # the inner string is preserved
@@ -290,7 +290,7 @@ def test_clean_artifact_body_html_with_close_tag_in_a_js_string():
 
 def test_clean_artifact_body_raw_unfenced_is_unchanged():
     raw = "print('hello')\n"
-    assert loop._clean_artifact_body(raw, "main.py") == "print('hello')"
+    assert artifacts.clean_artifact_body(raw, "main.py") == "print('hello')"
 
 
 def test_artifact_end_marker_excludes_everything_after_file():
@@ -300,7 +300,7 @@ def test_artifact_end_marker_excludes_everything_after_file():
         "END_ARTIFACT\n"
         "## What I built\nA polished arcade implementation.\n"
     )
-    writes = [a for a in loop._parse_proposals("s_end", reply)
+    writes = [a for a in agent_calls._parse_proposals("s_end", reply)
               if a.kind == "write_file"]
     assert len(writes) == 1
     assert writes[0].filename == "src/games/asteroids.js"
@@ -315,7 +315,7 @@ def test_raw_javascript_trailing_markdown_is_trimmed_conservatively():
         "**What's in the module**\n"
         "- complete gameplay and controls\n"
     )
-    body = loop._clean_artifact_body(raw, "src/games/asteroids.js")
+    body = artifacts.clean_artifact_body(raw, "src/games/asteroids.js")
     assert body.rstrip().endswith("})(globalThis);")
     assert "What's in the module" not in body
 

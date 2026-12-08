@@ -8,7 +8,7 @@ import pytest
 
 from pathlib import Path
 
-from gangof8 import executor, loop, rounds
+from gangof8 import agent_calls, delegation, executor, loop, rounds
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import (Classification, Complexity, Contribution,
@@ -59,7 +59,7 @@ def test_delegated_talent_artifacts_are_captured_directly(store, session):
                                  f"Here is the game.\nARTIFACT: game.html\n{GAME_HTML}")
         return _contribution(member.role, "PROMOTE: game.html\nROUND: DONE")
 
-    out = loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    out = delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                                     Governance(store), store)
 
     writes = [a for a in session.proposed_actions if a.kind == "write_file"]
@@ -102,7 +102,7 @@ def test_delegated_talent_files_are_on_disk_before_the_lead_is_recalled(store, s
         readback.append(executor.execute(session, action, store.data_dir))
         return _contribution(member.role, "integrated. ROUND: DONE")
 
-    loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                               Governance(store), store)
 
     write = next(a for a in session.proposed_actions if a.kind == "write_file")
@@ -124,7 +124,7 @@ def test_consult_reply_artifacts_are_not_captured(store, session):
             return _contribution(Role.critic, f"ARTIFACT: sketch.html\n{GAME_HTML}")
         return _contribution(member.role, "integrated. ROUND: DONE")
 
-    loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                               Governance(store), store)
     assert [a for a in session.proposed_actions if a.kind == "write_file"] == []
 
@@ -150,14 +150,14 @@ def test_lead_promotes_still_collected_after_delegate_capture(store, session):
 
 
 def test_delegate_prompt_carries_the_file_contract_for_output_tasks(session):
-    p = loop.delegate_prompt(session, Role.code_generator, "delegate",
+    p = delegation.delegate_prompt(session, Role.code_generator, "delegate",
                              "author the complete game.html")
     assert "ARTIFACT: <filename>" in p
     assert "Do NOT emit PROMOTE" in p
     assert "specialist DOING this piece" in p
     # consults stay advice-only (no file-authoring contract; the governance
     # context may still MENTION the ARTIFACT grammar in passing)
-    c = loop.delegate_prompt(session, Role.critic, "consult", "is the loop sound?")
+    c = delegation.delegate_prompt(session, Role.critic, "consult", "is the loop sound?")
     assert "captured directly as real files" not in c
     assert "Do not produce final deliverables" in c
 
@@ -168,7 +168,7 @@ def test_delegate_prompt_carries_the_no_native_tools_context(session):
     sandbox and exits 1 (live delegation failure). Both delegate AND consult
     prompts must state: no native tools, the reply text IS the contribution."""
     for kind in ("delegate", "consult"):
-        p = loop.delegate_prompt(session, Role.code_generator, kind, "do the thing")
+        p = delegation.delegate_prompt(session, Role.code_generator, kind, "do the thing")
         assert "NO native tools" in p
         assert "your reply text" in p.lower()
 
@@ -188,7 +188,7 @@ def test_contribution_is_persisted_immediately(tmp_path, store, session):
             return AdapterResult(content="the take", duration_ms=1)
 
     member = CouncilMember(role=Role.panelist, agent="mock", active=True)
-    loop._agent_call(session, OneShotRegistry(), store, member, "p")
+    agent_calls._agent_call(session, OneShotRegistry(), store, member, "p")
     snap = store.load_session(session.session_id)
     assert snap["contributions"], "visible to the dashboard poll immediately"
     assert snap["contributions"][0]["content"] == "the take"

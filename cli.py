@@ -26,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     p_submit.add_argument("--source", default="cli")
     p_submit.add_argument(
         "--backend", default=None, choices=["mock", "cli"],
-        help="agent backend (default: GANGOF8_BACKEND env or mock)",
+        help="cli = real models, mock = free pretend ones "
+             "(default: the saved setting; a new install uses cli)",
     )
 
     sub.add_parser("list", help="list sessions")
@@ -34,7 +35,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="run the Gang of 8 service + web dashboard")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8790)
-    p_serve.add_argument("--backend", default=None, choices=["mock", "cli"])
+    p_serve.add_argument(
+        "--backend", default=None, choices=["mock", "cli"],
+        help="cli = real models, mock = free pretend ones "
+             "(default: GANGOF8_BACKEND, then the saved setting; a new install uses cli)",
+    )
     p_serve.add_argument(
         "--allow-remote", action="store_true",
         help="allow non-local clients (also needs GANGOF8_ALLOW_REMOTE=1); "

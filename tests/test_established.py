@@ -10,6 +10,7 @@ import os
 
 import pytest
 
+from gangof8 import delegation, rounds, run_actions, run_context
 from gangof8.classifier import classify
 from gangof8.models import Role, SessionStatus, TaskType
 from gangof8.paths import (extract_delivery_target, extract_established_root,
@@ -422,7 +423,6 @@ def test_free_write_into_established_subfolder_is_refused(tmp_path):
 def test_established_overview_injected_into_prompts(tmp_path):
     """The council must START with the established folder's real content, not
     depend on an agent remembering to request a SKILL (the gemini-refusal bug)."""
-    from gangof8 import loop
     from gangof8.classifier import classify
     from gangof8.logstore import LogStore
     from gangof8.roles import build_council
@@ -437,12 +437,12 @@ def test_established_overview_injected_into_prompts(tmp_path):
     s.established_root = str(est)
     s.classification = classify("examine it")
 
-    overview = loop._established_overview(s, store.data_dir)
+    overview = run_context._established_overview(s, store.data_dir)
     assert "README.md" in overview and "CoolApp" in overview      # key file content read
     assert "src/main.py" in overview                              # directory tree present
 
     council = build_council(s.classification)
-    p = loop.lead_prompt(s, council, None, overview)
+    p = rounds.lead_prompt(s, council, None, overview)
     assert "CoolApp" in p                                         # injected into the lead prompt
     # and the governance context forbids the "can't access" refusal
     assert "NEVER say you 'cannot access'" in p
@@ -454,7 +454,6 @@ def test_named_txt_source_is_pre_read_regardless_of_extension(tmp_path):
     overview filter skipped prose sources, so seats invented the canon (they wrote
     owner 'Emma'/'Sam' when the real owner was Grace). A produces_output task must
     also NOT carry the analysis-only 'HOW TO RECOMMEND' directive."""
-    from gangof8 import loop
     from gangof8.classifier import classify
     from gangof8.logstore import LogStore
     from gangof8.sessions import SessionManager
@@ -472,7 +471,7 @@ def test_named_txt_source_is_pre_read_regardless_of_extension(tmp_path):
     s.classification = classify(task)
     assert s.classification.task_type == TaskType.content  # Fix A routed it to content
 
-    overview = loop._established_overview(s, store.data_dir)
+    overview = run_context._established_overview(s, store.data_dir)
     assert "named Grace" in overview, "the named .txt source is read into the overview"
     assert "the task named" in overview                    # labeled as source material
     assert "HOW TO RECOMMEND" not in overview              # no analysis directive on a build
@@ -484,7 +483,6 @@ def test_benny_scenario_wires_source_dest_and_classifies_content(tmp_path):
     compose — content classification (not code), the source folder bound for
     reads, a SEPARATE save target for delivery, and the named source pre-read
     into the overview (so seats match the canon instead of inventing it)."""
-    from gangof8 import loop
     from gangof8.classifier import classify
     from gangof8.service import GangOf8Service
 
@@ -519,7 +517,7 @@ def test_benny_scenario_wires_source_dest_and_classifies_content(tmp_path):
     assert session.classification.produces_output is True
     assert classify(task).produces_output is True
 
-    overview = loop._established_overview(session, svc.store.data_dir)
+    overview = run_context._established_overview(session, svc.store.data_dir)
     assert "named Grace" in overview                              # Fix E: source pre-read
     assert "HOW TO RECOMMEND" not in overview                     # Fix E: no analysis directive
 
@@ -671,7 +669,6 @@ def test_source_digest_returns_named_source_not_prior_deliverable(tmp_path):
     """Fix 1: the digest fed to the blind judges is the task's NAMED source, and
     NOT a prior copy of the deliverable sitting in the same folder (referenced by
     title without extension — that is a prior answer, not source)."""
-    from gangof8 import loop
     from gangof8.logstore import LogStore
     from gangof8.sessions import SessionManager
 
@@ -682,14 +679,13 @@ def test_source_digest_returns_named_source_not_prior_deliverable(tmp_path):
     s = SessionManager(LogStore(tmp_path / "data")).create(
         "Read Benny's Splash.txt and write Benny's First Car Ride, save as a .txt", source="test")
     s.established_root = str(est)
-    digest = loop._source_digest(s)
+    digest = run_context._source_digest(s)
     assert "SPLASH SPREAD 1" in digest        # the named source is included
     assert "A PRIOR ANSWER" not in digest      # the prior deliverable is NOT source
 
 
 def test_matched_source_uses_full_text_and_enforces_heading_structure(tmp_path):
     """A matched sequel cannot silently drop the source's later back matter."""
-    from gangof8 import loop
     from gangof8.logstore import LogStore
     from gangof8.models import Classification, Complexity, ProposedAction, Risk, Role, TaskType
     from gangof8.sessions import SessionManager
@@ -713,7 +709,7 @@ def test_matched_source_uses_full_text_and_enforces_heading_structure(tmp_path):
         produces_output=True, match_source=True,
     )
 
-    digest = loop._source_digest(session)
+    digest = run_context._source_digest(session)
     assert "STORY EVALUATION" in digest
     assert "MATCHED-SOURCE FORMAT CONTRACT" in digest
 
@@ -722,7 +718,7 @@ def test_matched_source_uses_full_text_and_enforces_heading_structure(tmp_path):
         "### SPREAD 1\n\nRide text.\n\n### SPREAD 2\n\nMore ride text.\n\n"
         "## BACK MATTER / FINAL PAGE\n\nFinal page.\n\n## STORY EVALUATION\n"
     )
-    assert loop._matched_source_structure_failures(session, matching) == []
+    assert run_context._matched_source_structure_failures(session, matching) == []
 
     output = tmp_path / "sequel.txt"
     output.write_text("# Benny's Big Ride\n\nA short story only.\n", encoding="utf-8")
@@ -730,13 +726,13 @@ def test_matched_source_uses_full_text_and_enforces_heading_structure(tmp_path):
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="sequel.txt", status="executed", result_path=str(output),
     ))
-    assert loop._verify_artifact_outputs(session, store, require_file=True) is False
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True) is False
     assert any("matched-source structure" in item for item in session.unresolved)
 
 
 def test_matched_source_author_context_and_reads_bypass_generic_cap(tmp_path):
     """The author must see a matched source's ending, not a 14k overview slice."""
-    from gangof8 import config, loop
+    from gangof8 import config
     from gangof8.logstore import LogStore
     from gangof8.models import Classification, Complexity, Risk
     from gangof8.sessions import SessionManager
@@ -754,10 +750,10 @@ def test_matched_source_author_context_and_reads_bypass_generic_cap(tmp_path):
         produces_output=True, match_source=True,
     )
 
-    overview = loop._established_overview(session, store.data_dir)
+    overview = run_context._established_overview(session, store.data_dir)
     assert "REQUIRED FINAL SECTION" in overview
     assert len(overview) > 14000
-    assert loop._skill_result_cap(session) == config.MATCHED_SOURCE_MAX_CHARS
+    assert delegation._skill_result_cap(session) == config.MATCHED_SOURCE_MAX_CHARS
 
 
 def test_prior_deliverable_files_flags_title_match_only(tmp_path):

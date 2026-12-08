@@ -235,6 +235,27 @@ than the governance boundary allows, none of them needing an approval.
   - Resolution: all of these work from the keyboard, a seat says "not installed" or
     "needs a key", and the buttons say what they do.
 
+- **GO8-068 - A long pasted text starts a build team**
+  - Status: fixed on 2026-12-08.
+  - Any message over 1,600 characters with words like "create" and "project" in it
+    was routed to a planned build when JEV was off or unavailable. "Summarize this
+    email" followed by the email was enough.
+  - Resolution: length alone no longer counts, and a request about pasted text takes
+    the Focused route.
+- **GO8-069 - Every folder review must discuss markets and revenue**
+  - Status: fixed on 2026-12-08.
+  - A request such as "review each subfolder for security problems" was planned with
+    a business template, and refused without MARKET and MONETIZATION fields.
+  - Resolution: those fields are asked for only when the request is about them, and
+    the check reads the fields from the instructions the author was given.
+- **GO8-070 - The folder browser builds Windows paths on macOS and Linux**
+  - Status: fixed on 2026-12-08.
+  - The path bar and New folder joined names with a backslash.
+- **GO8-071 - The documentation says a new install uses the free mock models**
+  - Status: fixed on 2026-12-08.
+  - A new install uses the real models. The README and the command-line help said
+    otherwise, and several other documented defaults were out of date.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)

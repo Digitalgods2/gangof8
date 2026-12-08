@@ -14,7 +14,7 @@ unable to land its work in the sandbox is a design failure).
 
 import pytest
 
-from gangof8 import config, executor, loop
+from gangof8 import agent_calls, best_of, config, delegation, executor, loop
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import (
@@ -65,11 +65,11 @@ def test_agent_call_ignores_legacy_seat_timeout_and_uses_explicit_policy(session
 
     reg = Reg()
     claude = CouncilMember(role=Role.panelist, agent="claude")
-    loop._agent_call(session, reg, store, claude, "p")                  # no explicit deadline
-    loop._agent_call(session, reg, store, claude, "p", timeout_s=300)   # focused call stays 300
-    loop._agent_call(session, reg, store, claude, "p", timeout_s=800)   # explicit policy stays 800
+    agent_calls._agent_call(session, reg, store, claude, "p")                  # no explicit deadline
+    agent_calls._agent_call(session, reg, store, claude, "p", timeout_s=300)   # focused call stays 300
+    agent_calls._agent_call(session, reg, store, claude, "p", timeout_s=800)   # explicit policy stays 800
     codex = CouncilMember(role=Role.panelist, agent="codex")
-    loop._agent_call(session, reg, store, codex, "p")                   # default is the hard ceiling
+    agent_calls._agent_call(session, reg, store, codex, "p")                   # default is the hard ceiling
     ceiling = config.BUFFERED_CALL_HARD_TIMEOUT
     assert seen == [ceiling, 300, 800, ceiling]
 
@@ -164,7 +164,7 @@ def test_panel_complete_file_saved_namespaced(tmp_path, store, governance, sessi
     assert str(saved) in session.files_changed
     # a panel draft must never masquerade as the delivery: materialization /
     # salvage still see an empty pipeline
-    assert not loop._has_proposals(session)
+    assert not agent_calls._has_proposals(session)
 
 
 def _best_of_all_session(session, agent="codex"):
@@ -238,7 +238,7 @@ def test_best_of_all_captures_one_fresh_linked_sandbox_candidate(
 def test_two_seats_same_filename_do_not_clobber(tmp_path, store, governance, session):
     for agent, body in (("codex", GAME), ("gemini", GAME.replace("go()", "run()"))):
         member = CouncilMember(role=Role.panelist, agent=agent, active=True)
-        loop._capture_panel_artifacts(
+        best_of._capture_panel_artifacts(
             session, member, f"take\nARTIFACT: index.html\n{body}", governance, store)
     d = executor.artifacts_dir(tmp_path, session.session_id)
     assert (d / "codex__index.html").is_file()
@@ -252,7 +252,7 @@ def test_panel_artifact_rejects_delivery_folder_as_a_filename(tmp_path, store, g
     session.delivery_root = str(tmp_path / "tmp")
     member = CouncilMember(role=Role.panelist, agent="gemini", active=True)
 
-    loop._capture_panel_artifacts(
+    best_of._capture_panel_artifacts(
         session, member, "ARTIFACT: tmp\nThis must not become a candidate.", governance, store)
 
     assert not session.proposed_actions
@@ -273,7 +273,7 @@ def test_council_drafts_read_whole_not_truncated(tmp_path, store, governance, se
         prompts.append(prompt)
         return _contribution(m.role, m.agent, "picked the winner")
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "THE_REAL_ENDING" in prompts[0], "past the old 2000-char window"
 
 
@@ -300,7 +300,7 @@ def test_consults_run_after_delegates_and_see_their_files(store, session):
             return _contribution(m.role, m.agent, "reviewed: sound")
         return _contribution(m.role, m.agent, "integrated. ROUND: DONE")
 
-    out = loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    out = delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                                     Governance(store), store)
     roles = [r for r, _ in calls]
     assert roles.index(Role.critic) > roles.index(Role.code_generator)
@@ -327,7 +327,7 @@ def test_delegation_reseats_on_distinct_model_after_first_failure(store, session
             return _contribution(m.role, m.agent, "the loop is sound")
         return _contribution(m.role, m.agent, "integrated. ROUND: DONE")
 
-    out = loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    out = delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                                     Governance(store), store)
     assert seen[:2] == ["codex", "claude"], "fail once, then use a distinct seat"
     assert out.content.startswith("integrated")
@@ -357,7 +357,7 @@ def test_sandbox_reads_work_with_established_root_bound(tmp_path, store, governa
         prompts.append(prompt)
         return _contribution(m.role, m.agent, "grounded take")
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, governance, store)
     assert "the draft" in prompts[0], "sandbox draft readable despite established root"
     assert "established copy" in prompts[0], "established files still read (default space)"
 
@@ -410,7 +410,7 @@ def test_delegates_run_on_the_production_call(store, session):
         via.append(("production", m.role))
         return _contribution(m.role, m.agent, f"done\nARTIFACT: game.html\n{GAME}")
 
-    loop._run_delegations(session, council, lead, contribution.content,
+    delegation._run_delegations(session, council, lead, contribution.content,
                           call, store, depth=1, produce_call=produce)
     assert ("production", Role.code_generator) in via
     assert ("specialist", Role.critic) in via
@@ -432,7 +432,7 @@ def test_delegation_retries_once_on_agent_error(store, session):
             return _contribution(m.role, m.agent, "the loop is sound")
         return _contribution(m.role, m.agent, "integrated. ROUND: DONE")
 
-    out = loop._resolve_delegations(session, council, lead, "P", contribution, call,
+    out = delegation._resolve_delegations(session, council, lead, "P", contribution, call,
                                     Governance(store), store)
     assert attempts["n"] == 2, "one retry before giving up"
     assert out.content.startswith("integrated")

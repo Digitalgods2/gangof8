@@ -14,9 +14,9 @@ import pytest
 
 from gangof8 import config
 from gangof8.logstore import LogStore
-from gangof8.loop import _execute_actions
 from gangof8.models import (ApprovalRequest, FinalAnswer, Goal, GoalMilestone, InputRequest,
                             ProposedAction, Role, Session, SessionStatus, Task)
+from gangof8.run_actions import _execute_actions
 from gangof8.service import GangOf8Service
 
 

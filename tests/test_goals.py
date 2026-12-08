@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from gangof8 import assembly, config, goals as goals_mod
+from gangof8 import assembly, config, goal_release, goals as goals_mod
 from gangof8.adapters.mock import MockAdapter
 from gangof8.models import (
     ApprovalPolicy,
@@ -489,6 +489,30 @@ def test_portfolio_deterministic_plan_skips_model_replanning(tmp_path, monkeypat
     )
     assert goal.milestones[-1].package_id == "portfolio_report"
     assert started == [goal.goal_id]
+
+
+def test_a_folder_review_needs_only_the_fields_it_was_asked_for(tmp_path):
+    """GO8-069: a security review was refused for lacking MARKET and MONETIZATION."""
+    source = tmp_path / "apps"
+    for index in range(5):
+        (source / f"App{index}").mkdir(parents=True)
+    service = GangOf8Service(data_dir=tmp_path / "data", panel=["claude", "codex"])
+    goal = Goal(
+        text="Review each subfolder for security problems and write security.md.",
+        established_root=str(source), build_roster=["claude", "codex"],
+        outcome_contract={"deliverables": ["security.md"]},
+    )
+    packages, _ = service._portfolio_review_plan(goal, goal.text)
+    assert all("MARKET" not in package.task_text for package in packages)
+    assert "security problems" in packages[0].task_text
+    report = tmp_path / "security.md"
+    record = "APP: App{}\nPURPOSE: x\nFINDINGS: none\nEVIDENCE: a.py\nVERDICT: safe\n"
+    names = [f"App{index}" for index in range(5)]
+    for count, complete in ((5, True), (4, False)):
+        report.write_text("".join(map(record.format, range(count))), encoding="utf-8")
+        failures = service._portfolio_report_failures(
+            report, names, final_report=True, task_text=packages[-1].task_text)
+        assert (not failures) is complete, failures
 
 
 def test_portfolio_coverage_gate_rejects_abbreviated_late_sections(tmp_path):
@@ -2954,7 +2978,6 @@ def test_release_verifier_transport_failure_is_unavailable_not_rejected(tmp_path
     acceptance. Transport failures must retry with backoff and then report
     the verifier as UNAVAILABLE (retryable via resume), never as a
     rejection, and never pollute the release defect register."""
-    from gangof8 import service as service_module
 
     monkeypatch.setattr(config, "RELEASE_VERIFIER_TRANSPORT_BACKOFF", 0.0)
 
@@ -2981,7 +3004,7 @@ def test_release_verifier_transport_failure_is_unavailable_not_rejected(tmp_path
         errors = ()
 
     monkeypatch.setattr(
-        service_module.browser_acceptance, "browser_acceptance",
+        goal_release.browser_acceptance, "browser_acceptance",
         lambda path, **kw: _BrowserPass())
 
     service = GangOf8Service(
@@ -3037,7 +3060,6 @@ def test_release_verifier_incomplete_turn_is_retried_not_treated_as_rejection(
     real defects an earlier round had already found (this synthetic entry
     replaced them). An incomplete turn must retry instead, exactly like a
     transport failure, and never touch the release defect register."""
-    from gangof8 import service as service_module
 
     class _AuthorSeat:
         name = "claude"
@@ -3070,7 +3092,7 @@ def test_release_verifier_incomplete_turn_is_retried_not_treated_as_rejection(
         errors = ()
 
     monkeypatch.setattr(
-        service_module.browser_acceptance, "browser_acceptance",
+        goal_release.browser_acceptance, "browser_acceptance",
         lambda path, **kw: _BrowserPass())
 
     service = GangOf8Service(
@@ -3127,7 +3149,6 @@ def test_release_verifier_runs_inside_a_review_copy_of_the_release_files(tmp_pat
     neutral sandbox. The verifier must receive a working directory containing
     the exact release bytes — a disposable copy, so shell experiments can
     never mutate accepted staging."""
-    from gangof8 import service as service_module
 
     monkeypatch.setattr(config, "RELEASE_VERIFIER_TRANSPORT_BACKOFF", 0.0)
 
@@ -3158,7 +3179,7 @@ def test_release_verifier_runs_inside_a_review_copy_of_the_release_files(tmp_pat
         errors = ()
 
     monkeypatch.setattr(
-        service_module.browser_acceptance, "browser_acceptance",
+        goal_release.browser_acceptance, "browser_acceptance",
         lambda path, **kw: _BrowserPass())
     monkeypatch.setattr(config, "RELEASE_VERIFIER_TRANSPORT_RETRIES", 0)
 
@@ -3439,7 +3460,6 @@ def test_release_verifier_skips_quota_dead_seat_and_falls_back(tmp_path, monkeyp
     enabled seat sat idle. A quota-dead seat is tried once, the release falls
     back to any other enabled non-author seat, and a batch nobody could review
     pauses (retryable) instead of failing."""
-    from gangof8 import service as service_module
 
     monkeypatch.setattr(config, "RELEASE_VERIFIER_TRANSPORT_BACKOFF", 0.0)
     calls: list[str] = []
@@ -3473,7 +3493,7 @@ def test_release_verifier_skips_quota_dead_seat_and_falls_back(tmp_path, monkeyp
         errors = ()
 
     monkeypatch.setattr(
-        service_module.browser_acceptance, "browser_acceptance",
+        goal_release.browser_acceptance, "browser_acceptance",
         lambda path, **kw: _BrowserPass())
     # The live duo panel: gemini is registered but not on the panel, and the
     # fallback must still reach it (item 7 paused with gemini idle).
@@ -3557,7 +3577,6 @@ def test_release_rejection_sends_the_reviewers_findings_to_the_owner(tmp_path, m
     """A live release repair was told only 'frontier final-batch verification
     failed' and rewrote a verified generator blind. The owner's retry text
     must carry what the reviewer actually found."""
-    from gangof8 import service as service_module
     from gangof8.models import Contribution
 
     monkeypatch.setattr(config, "RELEASE_VERIFIER_TRANSPORT_BACKOFF", 0.0)
@@ -3571,7 +3590,7 @@ def test_release_rejection_sends_the_reviewers_findings_to_the_owner(tmp_path, m
         errors = ()
 
     monkeypatch.setattr(
-        service_module.browser_acceptance, "browser_acceptance",
+        goal_release.browser_acceptance, "browser_acceptance",
         lambda path, **kw: _BrowserPass())
 
     def reviewer(current, _registry, _store, member, prompt, timeout_s=None, **_kw):
@@ -3586,7 +3605,7 @@ def test_release_rejection_sends_the_reviewers_findings_to_the_owner(tmp_path, m
             "VERDICT: FAIL",
         )
 
-    monkeypatch.setattr(service_module, "_agent_call", reviewer)
+    monkeypatch.setattr(goal_release, "_agent_call", reviewer)
     service = GangOf8Service(data_dir=tmp_path / "data", panel=["claude", "codex"])
     monkeypatch.setattr(service.registry, "names", lambda: ["claude", "codex"])
     stage = tmp_path / "stage"

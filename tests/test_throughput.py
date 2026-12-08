@@ -6,7 +6,7 @@ round-zero context — never by silently convening fewer of the requested seats.
 
 import pytest
 
-from gangof8 import loop
+from gangof8 import agent_calls, loop, run_context
 from gangof8.logstore import LogStore
 from gangof8.models import (Classification, Complexity, Risk, TaskType)
 from gangof8.sessions import SessionManager
@@ -70,9 +70,9 @@ def test_semaphore_choice_by_adapter_kind(store):
 
     reg = AgentRegistry()
     reg.register(MockAdapter())
-    assert loop._agent_semaphore(reg, "mock") is loop._API_SEMAPHORE
+    assert agent_calls._agent_semaphore(reg, "mock") is agent_calls._API_SEMAPHORE
     # an unregistered/unknown agent counts as local — the conservative side
-    assert loop._agent_semaphore(reg, "mystery") is loop._CLI_SEMAPHORE
+    assert agent_calls._agent_semaphore(reg, "mystery") is agent_calls._CLI_SEMAPHORE
 
 
 # --- API surface: the contract reaches round 0 whole ----------------------------
@@ -94,7 +94,7 @@ SHELL = "\n".join(
 
 
 def test_api_surface_extracts_the_contract():
-    surface = loop._api_surface(SHELL)
+    surface = run_context._api_surface(SHELL)
     assert "class Game" in surface
     assert "function boot(canvas)" in surface
     assert "SoundFX.prototype.shoot" in surface
@@ -103,7 +103,7 @@ def test_api_surface_extracts_the_contract():
 
 
 def test_api_surface_skips_trivially_small_files():
-    assert loop._api_surface("function only() {}") == ""
+    assert run_context._api_surface("function only() {}") == ""
 
 
 def test_truncated_task_named_source_carries_its_api_surface(store, tmp_path):
@@ -118,13 +118,12 @@ def test_truncated_task_named_source_carries_its_api_surface(store, tmp_path):
                                       produces_output=True)
     s.established_root = str(tmp_path)
 
-    import gangof8.loop as l
-    orig = l._SOURCE_DIGEST_MAX_CHARS
-    l._SOURCE_DIGEST_MAX_CHARS = 500  # force truncation without a 40KB fixture
+    orig = run_context._SOURCE_DIGEST_MAX_CHARS
+    run_context._SOURCE_DIGEST_MAX_CHARS = 500  # force truncation without a 40KB fixture
     try:
-        overview = loop._established_overview(s, store.data_dir)
+        overview = run_context._established_overview(s, store.data_dir)
     finally:
-        l._SOURCE_DIGEST_MAX_CHARS = orig
+        run_context._SOURCE_DIGEST_MAX_CHARS = orig
     assert "API SURFACE" in overview
     assert "ARCADE.register('invaders'" in overview, \
         "the registration contract survives the head cap"

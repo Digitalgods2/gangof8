@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from gangof8 import config, loop, rounds
+from gangof8 import agent_calls, config, loop, package_work, rounds, run_context
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import (
@@ -79,12 +79,12 @@ def test_package_assignments_keep_cohesive_outputs_with_owner():
     session = _session()
     council, _lead = _council()
 
-    assignments = loop._package_output_assignments(session, council)
+    assignments = package_work._package_output_assignments(session, council)
 
     assert list(assignments) == FILES
     assert [member.agent for member in assignments.values()] == ["codex"] * len(FILES)
-    assert loop._package_author_jobs(assignments)[0][1] == FILES
-    assert len(loop._package_author_jobs(assignments)) == 1
+    assert package_work._package_author_jobs(assignments)[0][1] == FILES
+    assert len(package_work._package_author_jobs(assignments)) == 1
 
     prompt = rounds.package_output_prompt(
         session,
@@ -186,7 +186,7 @@ def test_package_author_receives_hash_bound_dependency_bytes(tmp_path):
         "src/core.js": hashlib.sha256(source.read_bytes()).hexdigest(),
     }
 
-    context = loop._accepted_dependency_context(session, tmp_path / "data")
+    context = run_context._accepted_dependency_context(session, tmp_path / "data")
 
     assert "ACCEPTED DEPENDENCY: src/core.js" in context
     assert session.dependency_hashes["src/core.js"] in context
@@ -360,10 +360,10 @@ def test_package_authoring_obeys_the_absolute_call_ceiling():
     session = _session()
     member = CouncilMember(role=Role.panelist, agent="codex", active=True)
 
-    timeout = loop._package_author_timeout(session, member)
+    timeout = package_work._package_author_timeout(session, member)
 
     assert timeout == config.BUFFERED_CALL_HARD_TIMEOUT
-    assert loop._package_seconds_remaining(session) == config.PACKAGE_AUTHOR_DEADLINE
+    assert agent_calls._package_seconds_remaining(session) == config.PACKAGE_AUTHOR_DEADLINE
 
 
 def test_atomic_package_never_mixes_helper_authorship(tmp_path):
@@ -441,7 +441,7 @@ def test_no_healthy_sibling_fails_without_recalling_owner(tmp_path):
         calls += 1
         raise AgentError("owner timed out")
 
-    with pytest.raises(loop.QualityGateFailed, match="did not produce"):
+    with pytest.raises(agent_calls.QualityGateFailed, match="did not produce"):
         loop._run_panel_rounds(
             session,
             SessionManager(store),
@@ -468,8 +468,8 @@ def test_expired_package_deadline_rejects_another_attempt():
         datetime.now(timezone.utc) - timedelta(seconds=1)
     ).isoformat()
 
-    with pytest.raises(loop.QualityGateFailed, match="shared authoring deadline"):
-        loop._package_call_timeout(session, member, 600)
+    with pytest.raises(agent_calls.QualityGateFailed, match="shared authoring deadline"):
+        agent_calls._package_call_timeout(session, member, 600)
 
 
 class _FailingAdapter:
@@ -490,7 +490,7 @@ def test_failed_calls_remain_visible_as_attempts(tmp_path):
     member = CouncilMember(role=Role.panelist, agent="failing", active=True)
 
     with pytest.raises(AgentError, match="provider timeout"):
-        loop._agent_call(session, registry, store, member, "work", timeout_s=1)
+        agent_calls._agent_call(session, registry, store, member, "work", timeout_s=1)
 
     assert session.agent_calls == 0
     assert session.agent_call_attempts == 1
@@ -523,6 +523,6 @@ def test_streaming_api_calls_have_no_arbitrary_hard_deadline(tmp_path, monkeypat
     registry.register(adapter)
     member = CouncilMember(role=Role.critic, agent=adapter.name, active=True)
 
-    loop._agent_call(session, registry, store, member, "work", timeout_s=120)
+    agent_calls._agent_call(session, registry, store, member, "work", timeout_s=120)
 
     assert adapter.timeout_s == 0

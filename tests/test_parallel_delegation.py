@@ -4,7 +4,7 @@ agent-call budget stays exact under that concurrency (no oversubscription)."""
 import threading
 import time
 
-from gangof8 import config, loop
+from gangof8 import agent_calls, config, delegation
 from gangof8.logstore import LogStore
 from gangof8.models import Complexity, Council, CouncilMember, Role
 from gangof8.registry import AdapterResult, AgentRegistry
@@ -50,7 +50,7 @@ def _fixture(tmp_path, max_agent_calls: int):
     registry.register(probe)
 
     def call(member, prompt, timeout_s=None):
-        return loop._agent_call(session, registry, store, member, prompt, timeout_s=timeout_s)
+        return agent_calls._agent_call(session, registry, store, member, prompt, timeout_s=timeout_s)
 
     return session, council, lead, store, probe, call
 
@@ -65,7 +65,7 @@ _THREE_CONSULTS = (
 def test_independent_consults_run_concurrently(tmp_path):
     session, council, lead, store, probe, call = _fixture(tmp_path, max_agent_calls=24)
 
-    results = loop._run_delegations(session, council, lead, _THREE_CONSULTS,
+    results = delegation._run_delegations(session, council, lead, _THREE_CONSULTS,
                                     call, store, depth=1)
 
     assert len(results) == 3
@@ -84,7 +84,7 @@ def test_budget_exact_under_parallel_contention(tmp_path):
     # exactly 2 through and reject the 3rd — never oversubscribe to 3.
     session, council, lead, store, probe, call = _fixture(tmp_path, max_agent_calls=2)
 
-    results = loop._run_delegations(session, council, lead, _THREE_CONSULTS,
+    results = delegation._run_delegations(session, council, lead, _THREE_CONSULTS,
                                     call, store, depth=1)
 
     assert len(results) == 3

@@ -6,8 +6,7 @@ import hashlib
 
 import pytest
 
-from gangof8 import assembly, goals, loop
-import gangof8.service as service_module
+from gangof8 import assembly, goal_release, goals, loop, package_work, run_actions
 from gangof8.governance import Governance
 from gangof8.logstore import LogStore
 from gangof8.models import (
@@ -217,7 +216,7 @@ def test_package_verification_rejects_nested_assembly_template_early(tmp_path):
         )],
     )
 
-    assert loop._verify_artifact_outputs(session, store, require_file=True) is False
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True) is False
     assert "assembly template contract failed" in session.unresolved[-1]
     assert "nested inside <script>" in session.unresolved[-1]
 
@@ -239,7 +238,7 @@ def test_upstream_template_materializes_with_zero_model_calls(tmp_path):
         assembly_template="shell.html",
     )
 
-    assert loop._prepare_deterministic_assembly(session, store)
+    assert package_work._prepare_deterministic_assembly(session, store)
     assert session.agent_calls == 0
     assert session.assembly_result["model_calls"] == 0
     assert [action.filename for action in session.proposed_actions] == ["index.html"]
@@ -266,7 +265,7 @@ def test_owner_template_is_expanded_from_staging_instead_of_model_copied(tmp_pat
         )],
     )
 
-    adopted, missing = loop._adopt_owned_package_artifacts(session, "claude", store)
+    adopted, missing = package_work._adopt_owned_package_artifacts(session, "claude", store)
 
     assert adopted == ["index.html"] and missing == []
     final = next(action for action in session.proposed_actions
@@ -319,7 +318,7 @@ def test_expanded_assembly_is_never_sent_to_generic_model_repair(tmp_path):
         calls.append(prompt)
         raise AssertionError("expanded output must not enter a model repair prompt")
 
-    assert not loop._repair_artifact_failure(
+    assert not run_actions._repair_artifact_failure(
         session, manager, Governance(store), store, repair_call)
     assert calls == []
 
@@ -410,7 +409,7 @@ def test_deterministic_release_continues_into_semantic_frontier_review(tmp_path,
             content="CHECK R1: PASS - inspected the final behavior\nVERDICT: PASS",
         )
 
-    monkeypatch.setattr(service_module, "_agent_call", semantic_pass)
+    monkeypatch.setattr(goal_release, "_agent_call", semantic_pass)
 
     assert service._verify_goal_release(goal, session)
     assert session.quality_gate["verdict"] == "PASS"
@@ -469,7 +468,7 @@ def test_frontier_pass_with_edits_is_refused_and_routed_to_the_producer(
             round=0, role=Role.panelist, agent="codex", content=content,
         )
 
-    monkeypatch.setattr(service_module, "_agent_call", semantic_review)
+    monkeypatch.setattr(goal_release, "_agent_call", semantic_review)
 
     assert not service._verify_goal_release(goal, session)
     assert len(calls) == 1
@@ -511,7 +510,7 @@ def test_semantic_frontier_can_block_clean_deterministic_assembly(tmp_path, monk
                     "DEFECT: pause control is inert\nVERDICT: FAIL",
         )
 
-    monkeypatch.setattr(service_module, "_agent_call", semantic_fail)
+    monkeypatch.setattr(goal_release, "_agent_call", semantic_fail)
 
     assert not service._verify_goal_release(goal, session)
     assert session.quality_gate["deterministic_preflight"]["verdict"] == "PASS"
@@ -574,7 +573,7 @@ def test_frontier_whole_file_rewrite_is_refused_and_routed_to_the_producer(
             round=0, role=Role.panelist, agent="codex", content=content,
         )
 
-    monkeypatch.setattr(service_module, "_agent_call", semantic_review)
+    monkeypatch.setattr(goal_release, "_agent_call", semantic_review)
 
     assert not service._verify_goal_release(goal, session)
     assert len(calls) == 1

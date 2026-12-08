@@ -7,7 +7,7 @@ import threading
 import time
 
 
-from gangof8 import config, rounds
+from gangof8 import config, delegation, rounds, run_context, seat_setup
 from gangof8.adapters.mock import MockAdapter
 from gangof8.models import Role, Session, SessionStatus
 from gangof8.registry import AdapterResult, AgentError
@@ -353,7 +353,6 @@ def test_stub_panel_and_failed_lead_cannot_false_success_an_output_task(tmp_path
 
 
 def test_output_gate_covers_code_content_and_explicit_revisions(tmp_path):
-    from gangof8 import loop
     from gangof8.logstore import LogStore
     from gangof8.models import Classification, Complexity, Risk, TaskType
     from gangof8.sessions import SessionManager
@@ -365,20 +364,20 @@ def test_output_gate_covers_code_content_and_explicit_revisions(tmp_path):
         risk=Risk.none,
         produces_output=True,
     )
-    assert loop._requires_file_output(session)
+    assert run_context._requires_file_output(session)
 
     session.classification.produces_output = False
     session.classification.task_type = TaskType.code
-    assert loop._requires_file_output(session)
+    assert run_context._requires_file_output(session)
 
     session.classification.task_type = TaskType.question
     session.revision_targets = ["app.py"]
-    assert loop._requires_file_output(session)
+    assert run_context._requires_file_output(session)
 
     session.revision_targets = []
     session.classification.task_type = TaskType.action
     session.classification.produces_output = True
-    assert not loop._requires_file_output(session)
+    assert not run_context._requires_file_output(session)
 
 
 def test_short_direct_answer_is_not_a_stub():
@@ -544,7 +543,6 @@ def test_stubbing_panel_seat_is_dropped_from_synthesis(tmp_path):
 
 
 def test_context_skill_cap_is_task_type_neutral(tmp_path):
-    from gangof8 import loop
     from gangof8.classifier import classify
     from gangof8.logstore import LogStore
     from gangof8.sessions import SessionManager
@@ -553,11 +551,11 @@ def test_context_skill_cap_is_task_type_neutral(tmp_path):
     s = SessionManager(store).create("t", source="test")
     s.classification = classify("examine this app and recommend improvements")
     assert s.classification.task_type.value == "research"
-    assert loop._skill_request_cap(s) == config.MAX_SKILL_REQUESTS_ANALYSIS
+    assert delegation._skill_request_cap(s) == config.MAX_SKILL_REQUESTS_ANALYSIS
 
     s.classification = classify("implement a parser module in parser.py")
     assert s.classification.task_type.value == "code"
-    assert loop._skill_request_cap(s) == config.MAX_SKILL_REQUESTS_ANALYSIS
+    assert delegation._skill_request_cap(s) == config.MAX_SKILL_REQUESTS_ANALYSIS
 
 
 def test_research_lead_gets_more_than_two_skill_results(tmp_path):
@@ -906,8 +904,7 @@ def _catalog_service(tmp_path, monkeypatch, get=None):
     monkeypatch.setattr(httpx, "get", fake_get)
     monkeypatch.setattr(GangOf8Service, "_gemini_sdk_models", lambda self: [])
     # The Antigravity model list comes from a local CLI, not this web fetch.
-    from gangof8 import service as service_module
-    monkeypatch.setattr(service_module, "agy_models", lambda *a, **k: [])
+    monkeypatch.setattr(seat_setup, "agy_models", lambda *a, **k: [])
     return GangOf8Service(data_dir=tmp_path), calls
 
 

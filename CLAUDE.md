@@ -21,7 +21,7 @@ python -m venv .venv
 
 # full local verification (mirrors .github/workflows/ci.yml + the JS checks)
 .\.venv\Scripts\python.exe -m ruff check gangof8 tests
-.\.venv\Scripts\python.exe -m pytest tests -q          # ~765 tests
+.\.venv\Scripts\python.exe -m pytest tests -q          # ~940 tests
 node --check gangof8\static\dashboard-utils.js
 node --check gangof8\static\app.js
 
@@ -34,7 +34,7 @@ node --check gangof8\static\app.js
 .\.venv\Scripts\python.exe cli.py serve --backend cli    # real local claude/codex/gemini CLIs
 ```
 
-CI runs only `ruff check gangof8 tests` and `pytest tests -q`. Ruff is configured with
+CI runs the same four checks on Ubuntu and Windows. Ruff is configured with
 `select = ["F"]` (correctness only) — it is not a formatter here, so do not reformat code to
 satisfy style rules that aren't enabled.
 
@@ -69,12 +69,17 @@ Layering, roughly outer to inner:
   `approve`/`deny`, `inputs`, `answer`/`decline`, `workspace …`). Registered as the `gangof8` script.
 - `gangof8/main.py` — FastAPI app + dashboard routes; a `localhost_only` middleware and
   `_require_sensitive_local` guard key-reveal and OS-file-open endpoints even in remote mode.
-- `gangof8/service.py` (~7k lines) — `GangOf8Service`: settings application, seat enable/disable
-  and role redistribution, adapter registration, model pin resolution, background worker pool,
-  worker leases and restart recovery, goals, workspaces, diagnostics.
-- `gangof8/loop.py` (~6k lines) — `run_session`: classification, council assembly, bounded panel
-  rounds, delegation fan-out, skill-request resolution, artifact capture, best-of-N judging,
-  repair, composition. Pure text parsing is factored out into `artifacts.py`.
+- `gangof8/service.py` — `GangOf8Service`: storage, background worker pool, worker leases and
+  restart recovery, sessions, approvals, workspaces, diagnostics. The rest of its methods live in
+  one base class per subject: `seat_setup.py` (seats, roles, model pins, keys), `routing.py`,
+  `followups.py`, `cleanup.py`, and for goals `goal_planning.py`, `goal_packages.py`,
+  `goal_release.py` (the release verifier) and `goal_progress.py`.
+- `gangof8/loop.py` — `run_session`: classification, council assembly, bounded panel rounds,
+  composition. It builds on `package_work.py`, `best_of.py` (best-of-N judging), `run_actions.py`
+  (execution, repair, verification), `delegation.py` (delegation and skill requests),
+  `peer_review.py` (the mandatory independent check), `run_context.py` and `agent_calls.py`; none
+  of these imports `loop.py`. Pure text parsing is factored out into `artifacts.py`. Tests must
+  patch a function in the module that calls it.
 - `gangof8/rounds.py`, `composer.py`, `assembly.py`, `goals.py`, `workbench.py` — round prompts,
   final synthesis, deterministic HTML assembly, goal planning/packages, and outcome
   contracts/playbooks/evaluations/steering/artifact manifests.

@@ -632,6 +632,27 @@ def requires_delivery_contract(goal_text: str) -> bool:
     return bool(_BUILD_HINT_RE.search(goal_text or ""))
 
 
+_ACTION_RE = re.compile(
+    r"\b(?:build|implement|create|write|develop|overhaul|"
+    r"compile|produce|generate|assemble)\b")
+_ABOUT_TEXT_RE = re.compile(
+    r"(?:(?:please|can you|could you)\s+)*(?:"
+    r"(?:summari[sz]e|translate|proofread|reply|respond|answer|explain)\b"
+    r"|(?:write|draft|create)\s+(?:me\s+)?(?:an?|the)\s+(?:\w+\s+)?"
+    r"(?:reply|response|answer|summary|translation)\b)")
+
+
+def asks_about_text(text: str) -> bool:
+    """Whether the request, which opens or closes a message, is about pasted text.
+
+    The words of a pasted email say nothing about what its reader wants built.
+    """
+    lines = [line.strip() for line in text.lower().splitlines() if line.strip()]
+    return bool(lines) and any(
+        _ABOUT_TEXT_RE.match(line) or (line.endswith("?") and not _ACTION_RE.search(line))
+        for line in (lines[0], lines[-1]))
+
+
 def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
     """Detect a substantial build that needs owned packages, not a tournament.
 
@@ -644,6 +665,8 @@ def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
     text = (goal_text or "").strip()
     low = text.lower()
     if not text or low.startswith("/goal") or not requires_delivery_contract(text):
+        return False
+    if asks_about_text(text):
         return False
     # A long read-only audit can name a report file without becoming a
     # multi-surface build.  Its complexity belongs in research/council routing;
@@ -666,10 +689,7 @@ def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
     # "compile/produce/generate/assemble" are how people ask for documents: the
     # operator's own Escoffier brief ("compile a pdf of ... recipes") never
     # auto-routed because only software verbs counted as an action.
-    action = re.search(
-        r"\b(?:build|implement|create|write|develop|overhaul|"
-        r"compile|produce|generate|assemble)\b", low)
-    if not action:
+    if not _ACTION_RE.search(low):
         return False
     signals = (
         "production-ready", "complete application", "complete app", "single-file",
@@ -677,7 +697,7 @@ def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
         "responsive", "keyboard", "touch", "audio", "localstorage", "api",
         "tests", "performance", "accessibility", "multiple", "integration",
     )
-    signal_count = sum(1 for marker in signals if marker in low)
+    signal_count = sum(1 for marker in signals if re.search(r"\b" + marker, low))
     structured_lines = sum(1 for line in text.splitlines() if line.strip())
     # Large content artifacts need the same dependency-aware package graph as
     # software builds.  Character-count thresholds alone classified a request
@@ -706,8 +726,7 @@ def should_auto_route(goal_text: str, has_attachments: bool = False) -> bool:
     ))
     return bool(
         (large_document and measurable_scale and evidence_or_navigation)
-        or
-        len(text) >= 1600
+        # Length alone is no sign of a build: it is usually pasted material.
         or (len(text) >= 900 and signal_count >= 2)
         or (len(text) >= 650 and signal_count >= 4)
         or (structured_lines >= 18 and signal_count >= 2)

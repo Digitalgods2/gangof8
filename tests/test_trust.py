@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from gangof8 import artifacts, config, loop, validation
-from gangof8 import service as service_module
+from gangof8 import (
+    artifacts, best_of, config, loop, peer_review, run_actions, run_context, validation,
+)
+from gangof8 import goal_release
 from gangof8.classifier import classify
 from gangof8.models import (Classification, Complexity, Contribution, Council, CouncilMember,
                             FinalAnswer, Goal, GoalMilestone, ProposedAction, Risk, Role,
@@ -78,16 +80,16 @@ def test_the_best_of_n_winner_does_not_review_its_own_file(tmp_path):
                                CouncilMember(role=Role.summarizer, agent="gamma", active=True)])
     session.council = council
     store = loop.LogStore(tmp_path)
-    loop._ship_winner(session, store, "game.py", "print(1)\n", ["beta", "gamma"])
+    best_of._ship_winner(session, store, "game.py", "print(1)\n", ["beta", "gamma"])
     session.proposed_actions[0].status = "executed"
 
     class Names:
         def names(self):
             return ["alpha", "beta", "gamma"]
 
-    authors = loop._file_authors(session)
+    authors = peer_review._file_authors(session)
     assert authors == ["beta", "gamma"], "the winner and the codifier whose fixes shipped"
-    assert [m.agent for m in loop._review_seats(session, council, Names(), authors)] == ["alpha"]
+    assert [m.agent for m in peer_review._review_seats(session, council, Names(), authors)] == ["alpha"]
 
 
 def test_a_full_rewrite_replaces_the_earlier_authors_and_an_edit_joins_them():
@@ -99,10 +101,10 @@ def test_a_full_rewrite_replaces_the_earlier_authors_and_an_edit_joins_them():
 
     add("write_file", "alpha")
     add("edit_file", "beta")
-    assert loop._file_authors(session) == ["alpha", "beta"]
+    assert peer_review._file_authors(session) == ["alpha", "beta"]
     add("write_file", "gamma")
     add("edit_file", "alpha", status="failed")
-    assert loop._file_authors(session) == ["gamma"]
+    assert peer_review._file_authors(session) == ["gamma"]
 
 
 def test_the_seat_that_composed_the_answer_does_not_review_it(tmp_path, monkeypatch):
@@ -148,7 +150,7 @@ def test_a_release_without_a_frontier_seat_is_still_reviewed(tmp_path, monkeypat
         return Contribution(round=0, role=member.role, agent=member.agent, content="\n".join(
             [f"CHECK {i}: PASS - fine" for i in ids] + ["VERDICT: PASS"]))
 
-    monkeypatch.setattr(service_module, "_agent_call", reviewer)
+    monkeypatch.setattr(goal_release, "_agent_call", reviewer)
     service = GangOf8Service(data_dir=tmp_path / "data", panel=["gemini", "glm", "qwen"])
     monkeypatch.setattr(service, "_frontier_seats", lambda: ["claude", "codex"])
     monkeypatch.setattr(service.registry, "names", lambda: ["gemini", "glm", "qwen"])
@@ -222,7 +224,7 @@ def test_a_repair_must_fix_every_failing_command_not_only_the_last(tmp_path, mon
                       beta=lambda role, prompt: "ok", gamma=lambda role, prompt: "ok")
     session = svc.run("Write a.py and b.py, two tiny scripts.", source="test")
     assert len(asked) == 1, "a.py failed even though the last command passed"
-    assert not loop._failing_tests(session)
+    assert not run_actions._failing_tests(session)
     assert session.outcome == "succeeded"
 
 
@@ -338,7 +340,7 @@ def _judge(tmp_path, names, replies):
                             content=replies[member.agent])
 
     judges = [CouncilMember(role=Role.panelist, agent=n) for n in replies]
-    return loop._score_candidates(session, judges, group, call, loop.LogStore(tmp_path)), prompts
+    return best_of._score_candidates(session, judges, group, call, loop.LogStore(tmp_path)), prompts
 
 
 def test_a_judge_does_not_decide_the_vote_for_its_own_file(tmp_path):
@@ -362,7 +364,7 @@ def test_a_tie_is_not_settled_by_file_length():
     agg, votes = {1: 7, 2: 7}, {1: 1, 2: 1}
 
     def winner(items):
-        return max(items, key=lambda c: loop._candidate_rank(items, agg, votes, items.index(c)))
+        return max(items, key=lambda c: best_of._candidate_rank(items, agg, votes, items.index(c)))
 
     assert winner(ordered) is winner(flipped), "the order of the list does not matter either"
     assert winner(ordered)["content"] == "short"
@@ -411,7 +413,7 @@ def test_a_named_pdf_is_a_filename_not_the_sentence_around_it(task, expected):
     session.classification = Classification(
         task_type=TaskType.research, complexity=Complexity.standard, risk=Risk.none,
         produces_output=True, deliverable_formats=["pdf"])
-    loop._ensure_session_materialization_plan(session)
+    run_context._ensure_session_materialization_plan(session)
     assert session.required_files == [expected]
 
 
@@ -421,7 +423,7 @@ def test_a_filename_inside_an_attachment_is_not_an_output_to_write(tmp_path):
     upload = svc.save_upload("history.txt", base64.b64encode(body.encode()).decode())
     session = svc._open("Write summary.md about the attachment", "test", None,
                         attachments=[upload["id"]])
-    assert loop._intended_filenames(session) == ["summary.md", "history.txt"]
+    assert best_of._intended_filenames(session) == ["summary.md", "history.txt"]
 
 
 def test_a_long_attachment_says_where_it_was_cut_and_the_rest_can_be_read(tmp_path, monkeypatch):

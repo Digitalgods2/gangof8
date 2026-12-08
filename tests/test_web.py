@@ -9,7 +9,7 @@ import urllib.request
 
 import pytest
 
-from gangof8 import config, web
+from gangof8 import config, delegation, run_context, web
 
 
 @pytest.fixture(autouse=True)
@@ -100,7 +100,6 @@ def test_web_overview_proactively_researches_factual_questions(tmp_path, monkeyp
     web-searches a fact-needing question so the council has real data even if the
     researcher seat fails. A linked local folder does not suppress it, and verified
     research already retrieved is reused instead of searched again."""
-    from gangof8 import loop
     from gangof8.models import Classification, Complexity, Risk, TaskType
 
     searches = []
@@ -114,16 +113,15 @@ def test_web_overview_proactively_researches_factual_questions(tmp_path, monkeyp
     s.classification = Classification(
         task_type=TaskType.question, complexity=Complexity.standard, risk=Risk.none, needs_facts=True)
     s.established_root = str(tmp_path)
-    ov = loop._web_overview(s, tmp_path)
+    ov = run_context._web_overview(s, tmp_path)
     assert "WEB RESEARCH" in ov and "M51 is well placed" in ov
     # a second pass reuses the verified research instead of paying for another search
-    again = loop._web_overview(s, tmp_path)
+    again = run_context._web_overview(s, tmp_path)
     assert "VERIFIED RESEARCH REUSED" in again and "M51 is well placed" in again
     assert len(searches) == 1
 
 
 def test_web_search_runs_mid_deliberation(session, tmp_path, monkeypatch):
-    from gangof8 import loop
     from gangof8.models import Contribution, CouncilMember
 
     monkeypatch.setattr(web, "web_search", lambda q, data_dir=None: "web result for " + q)
@@ -138,7 +136,7 @@ def test_web_search_runs_mid_deliberation(session, tmp_path, monkeypatch):
         prompts.append(p)
         return Contribution(round=0, role=m.role, agent="mock", content="informed")
 
-    loop._resolve_skill_requests(session, member, "P", contribution, call, gov, store)
+    delegation._resolve_skill_requests(session, member, "P", contribution, call, gov, store)
     assert "web result for latest fastapi release" in prompts[0]
     assert any(a.kind == "web_search" and a.status == "executed" for a in session.proposed_actions)
 

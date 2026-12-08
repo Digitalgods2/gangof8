@@ -7,7 +7,7 @@ import hashlib
 import pytest
 from fastapi.testclient import TestClient
 
-from gangof8 import loop
+from gangof8 import agent_calls, loop, run_context
 from gangof8.logstore import LogStore
 from gangof8.models import FinalAnswer, Goal, SessionStatus, TaskType
 from gangof8.sessions import SessionManager
@@ -72,12 +72,12 @@ def test_conversation_overview_focuses_on_latest_response(tmp_path):
         {"role": "council", "text": "my earlier conclusion"},
         {"role": "user", "text": "but what about edge case X?"},
     ]
-    ov = loop._conversation_overview(s)
+    ov = run_context._conversation_overview(s)
     assert "CONVERSATION SO FAR" in ov and "my earlier conclusion" in ov
     assert "LATEST RESPONSE" in ov and "but what about edge case X?" in ov
     # turn one (no prior conversation) → empty overview
     s.turns = []
-    assert loop._conversation_overview(s) == ""
+    assert run_context._conversation_overview(s) == ""
 
 
 def test_continue_accepts_attachments_multimodal(tmp_path):
@@ -271,7 +271,7 @@ def test_targeted_followup_cannot_be_downgraded_to_question(
 
     assert result.classification.task_type == TaskType.code
     assert result.classification.produces_output is True
-    assert loop._effective_agent_timeout(result, "codex", None) == 0
+    assert agent_calls._effective_agent_timeout(result, "codex", None) == 0
 
 
 @pytest.fixture()

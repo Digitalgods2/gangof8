@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from gangof8 import executor, loop
+from gangof8 import artifacts, best_of, executor
 from gangof8.adapters.mock import MockAdapter
 from gangof8.models import Role, SessionStatus
 from gangof8.registry import AdapterResult
@@ -58,9 +58,9 @@ def service(tmp_path):
 
 
 def test_strip_code_fence():
-    assert loop._strip_code_fence("```python\nprint(1)\n```") == "print(1)"
-    assert loop._strip_code_fence("```\nplain\n```") == "plain"
-    assert loop._strip_code_fence("no fence here") == "no fence here"
+    assert artifacts.strip_code_fence("```python\nprint(1)\n```") == "print(1)"
+    assert artifacts.strip_code_fence("```\nplain\n```") == "plain"
+    assert artifacts.strip_code_fence("no fence here") == "no fence here"
 
 
 def test_intended_filenames_from_task(tmp_path):
@@ -70,7 +70,7 @@ def test_intended_filenames_from_task(tmp_path):
     session = SessionManager(LogStore(tmp_path)).create(
         "Build an app with main.py, README.md, and requirements.txt", source="test"
     )
-    names = loop._intended_filenames(session)
+    names = best_of._intended_filenames(session)
     assert names == ["main.py", "README.md", "requirements.txt"]
 
 
@@ -99,7 +99,7 @@ def test_intended_filenames_falls_back_to_established_revision_target(tmp_path):
         Contribution(round=0, role=Role.lead, agent="c",
                      content="SKILL: search_project ghost speed"),
     ])
-    assert loop._intended_filenames(session) == ["index.html"]
+    assert best_of._intended_filenames(session) == ["index.html"]
 
 
 # --- end to end ---------------------------------------------------------------

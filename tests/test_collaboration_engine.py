@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from gangof8 import loop
+from gangof8 import best_of, package_work, smoke
 from gangof8.cancellation import SessionCancelled
 from gangof8.governance import BudgetExceeded, Governance
 from gangof8.logstore import LogStore
@@ -115,7 +115,7 @@ def test_full_council_challenges_real_baseline_and_owner_integrates(
     council = Council(members=[owner])
     prompts: dict[str, str] = {}
     monkeypatch.setattr(
-        loop.smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
+        smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
     )
 
     def peer_call(member, prompt):
@@ -133,7 +133,7 @@ def test_full_council_challenges_real_baseline_and_owner_integrates(
         prompts["owner_integration"] = prompt
         return _contribution(session, member, _owner_reply())
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, council, peer_call, owner_call, store, ROLE_AGENTS,
     )
 
@@ -174,14 +174,14 @@ def test_implementation_lens_persists_and_activates_atomic_hot_standby(tmp_path)
         producing_files=["game.html"],
         release_files=["game.pdf"],
     )
-    assignment = loop._ensure_collaboration_assignments(
+    assignment = package_work._ensure_collaboration_assignments(
         session, ROLE_AGENTS, LogStore(tmp_path),
     )[-1]
     assignment.lens = "implementation"
     member = CouncilMember(role=Role.implementer, agent="kimi", active=True)
     standby = "<html><body>independent standby</body></html>"
 
-    loop._capture_collaboration_standby(
+    package_work._capture_collaboration_standby(
         session,
         assignment,
         member,
@@ -199,7 +199,7 @@ def test_implementation_lens_persists_and_activates_atomic_hot_standby(tmp_path)
     ))
 
     assert session.candidate_fallback_groups == [["kimi__game.html"]]
-    assert loop._try_next_candidate(session, LogStore(tmp_path))
+    assert best_of._try_next_candidate(session, LogStore(tmp_path))
     owner_source = next(
         action for action in session.proposed_actions
         if action.kind == "write_file" and action.role == Role.implementer
@@ -221,7 +221,7 @@ def test_unavailable_deepseek_is_visible_and_recovered_by_distinct_resource(
     owner = CouncilMember(role=Role.panelist, agent="codex", active=True)
     council = Council(members=[owner])
     monkeypatch.setattr(
-        loop.smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
+        smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
     )
 
     def peer_call(member, prompt):
@@ -244,7 +244,7 @@ def test_unavailable_deepseek_is_visible_and_recovered_by_distinct_resource(
             dispositions + "\nARTIFACT: game.html\n" + INTEGRATED + "\nEND_ARTIFACT",
         )
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, council, peer_call, owner_call, store, ROLE_AGENTS,
     )
 
@@ -265,7 +265,7 @@ def test_focused_mode_does_not_schedule_resource_calls(tmp_path):
     session.participation_mode = "focused"
     called = []
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session,
         Council(members=[]),
         lambda *args: called.append(args),
@@ -307,7 +307,7 @@ def test_adaptive_mode_uses_all_resources_for_prose_artifacts(tmp_path):
             + "\nARTIFACT: report.md\nbaseline report\nEND_ARTIFACT",
         )
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session,
         Council(members=[]),
         peer_call,
@@ -340,7 +340,7 @@ def test_binary_package_council_reviews_producer_before_pdf_exists(tmp_path):
     def peer_call(member, prompt):
         called.append(member.agent)
         assert "ACTUAL BASELINE FILE: _gangof8/build_wp_1.py" in prompt
-        assert "deliverable.pdf" not in loop._package_baseline(session)
+        assert "deliverable.pdf" not in package_work._package_baseline(session)
         return _contribution(
             session, member,
             f"VERDICT: PASS\nFINDING: {member.agent} reviewed the producer",
@@ -358,7 +358,7 @@ def test_binary_package_council_reviews_producer_before_pdf_exists(tmp_path):
             + "print('build pdf')\nEND_ARTIFACT",
         )
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, Council(members=[]), peer_call, owner_call,
         LogStore(tmp_path), ROLE_AGENTS,
     )
@@ -372,7 +372,7 @@ def test_collaboration_read_request_is_resolved_before_protocol_validation(tmp_p
     session.workspace_root = str(tmp_path)
     dependency = tmp_path / "evidence.md"
     dependency.write_text("PRIMARY EVIDENCE\n", encoding="utf-8")
-    assignment = loop._ensure_collaboration_assignments(
+    assignment = package_work._ensure_collaboration_assignments(
         session, ROLE_AGENTS, LogStore(tmp_path / "data"),
     )[0]
     prompts: list[str] = []
@@ -386,7 +386,7 @@ def test_collaboration_read_request_is_resolved_before_protocol_validation(tmp_p
         return _contribution(session, member, next(replies))
 
     store = LogStore(tmp_path / "data")
-    result = loop._run_collaboration_assignment(
+    result = package_work._run_collaboration_assignment(
         session,
         assignment,
         {"game.html": BASELINE},
@@ -412,7 +412,7 @@ def test_protocol_miss_is_retried_once_before_owner_integration(
     store = LogStore(tmp_path)
     calls = 0
     monkeypatch.setattr(
-        loop.smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
+        smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
     )
 
     def peer_call(member, prompt):
@@ -434,7 +434,7 @@ def test_protocol_miss_is_retried_once_before_owner_integration(
             "ARTIFACT: game.html\n" + INTEGRATED + "\nEND_ARTIFACT",
         )
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, Council(members=[]), peer_call, owner_call, store, ROLE_AGENTS,
     )
 
@@ -463,7 +463,7 @@ def test_missing_owner_disposition_preserves_valid_baseline(tmp_path):
             "ARTIFACT: game.html\n" + INTEGRATED + "\nEND_ARTIFACT",
         )
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, Council(members=[]), peer_call, owner_call, store, ROLE_AGENTS,
     )
 
@@ -482,7 +482,7 @@ def test_collaboration_budget_exhaustion_preserves_baseline(tmp_path):
         del args
         raise BudgetExceeded("max_agent_calls reached")
 
-    loop._run_package_collaboration(
+    package_work._run_package_collaboration(
         session, Council(members=[]), exhausted, exhausted, store, ROLE_AGENTS,
     )
 
@@ -504,7 +504,7 @@ def test_collaboration_cancellation_propagates_and_keeps_assignment_pending(tmp_
         raise SessionCancelled()
 
     with pytest.raises(SessionCancelled):
-        loop._run_package_collaboration(
+        package_work._run_package_collaboration(
             session, Council(members=[]), cancelled, cancelled,
             LogStore(tmp_path), ROLE_AGENTS,
         )
@@ -519,7 +519,7 @@ def test_completed_collaboration_is_resume_idempotent(tmp_path, monkeypatch):
     store = LogStore(tmp_path)
     calls = []
     monkeypatch.setattr(
-        loop.smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
+        smoke, "smoke_source", lambda *args, **kwargs: (True, True, "ok", True),
     )
 
     def peer_call(member, prompt):
@@ -542,9 +542,9 @@ def test_completed_collaboration_is_resume_idempotent(tmp_path, monkeypatch):
     args = (
         session, Council(members=[]), peer_call, owner_call, store, ROLE_AGENTS,
     )
-    loop._run_package_collaboration(*args)
+    package_work._run_package_collaboration(*args)
     first_calls = list(calls)
-    loop._run_package_collaboration(*args)
+    package_work._run_package_collaboration(*args)
 
     assert first_calls == [("deepseek", "peer"), ("codex", "owner")]
     assert calls == first_calls

@@ -743,54 +743,6 @@ async function cancelCurrent() {
   else { note.style.color = "var(--bad)"; note.textContent = "cancel failed"; }
 }
 
-async function submitTaskLegacy() {
-  const box = document.getElementById("task");
-  const text = box.value.trim();
-  const note = document.getElementById("submitNote");
-  if (!text && !attachments.length) { note.textContent = "type a task or attach a file"; return; }
-  if (!text) { note.textContent = "add a short instruction for the attachment(s)"; return; }
-  // /goal <big objective> — architect assigns owned build packages; outputs
-  // accumulate in private staging and cross into the project as one final batch.
-  if (/^\/goal\b/i.test(text)) {
-    const goalText = text.replace(/^\/goal\b/i, "").trim();
-    if (!goalText) {
-      note.textContent = "usage: /goal <a big objective — the council gets owned build packages and one final release>";
-      return;
-    }
-    const approvalPolicy = document.getElementById("godMode")?.checked ? "god_mode" : "manual";
-    const g = await api("/goals", {method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({text: goalText, background: true, approval_policy: approvalPolicy})});
-    note.style.color = ""; note.textContent = "goal " + g.goal_id + " opened — assigning build packages…";
-    _followGoal = g.goal_id; _planShownFor = "";  // main pane tracks this goal
-    current = null;
-    history.replaceState(null, "", location.pathname + location.search);
-    clearComposer();
-    pollLoop();  // planning + milestone 1 just started → fast polling
-    return;
-  }
-  const r = await api("/tasks", {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({text, source:"dashboard", background:true,
-                          attachments: attachments.map(a => a.id),
-                          approval_policy: document.getElementById("godMode")?.checked ? "god_mode" : "manual"})});
-  if (r.goal_id) {
-    note.style.color = "";
-    note.textContent = "substantial build auto-routed to goal " + r.goal_id
-      + " — planning owned packages; independent packages can run in parallel…";
-    _followGoal = r.goal_id; _planShownFor = "";
-    current = null;
-    history.replaceState(null, "", location.pathname + location.search);
-    clearComposer();
-    pollLoop();
-    return;
-  }
-  note.style.color = ""; note.textContent = "submitted " + r.session_id;
-  current = r.session_id;
-  clearComposer();
-  pollLoop();  // a new run just started → fast polling
-}
-
 // True when the user currently has text selected inside `el` — we must NOT
 // clobber its innerHTML while they're selecting/copying.
 function _lines(value) {
@@ -3989,7 +3941,8 @@ function fsCrumbs(path) {
   let html = `<span class="cr" data-p="">Drives</span>`;
   let acc = "";
   (path || "").split(/[\\/]+/).filter(Boolean).forEach((seg, i) => {
-    acc = i === 0 ? seg + "\\" : acc.replace(/\\?$/, "\\") + seg;
+    if (path.startsWith("/")) acc += "/" + seg;  // macOS, Linux
+    else acc = i === 0 ? seg + "\\" : acc.replace(/\\?$/, "\\") + seg;
     html += `<span class="sep">›</span><span class="cr" data-p="${escAttr(acc)}">${esc(seg)}</span>`;
   });
   el.innerHTML = html;
@@ -4003,7 +3956,7 @@ async function fsNewFolder() {
   const d = await fetch("/fs/mkdir", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({path: fsCurrent, name})}).then(r => r.json());
   if (d.error) document.getElementById("fsSel").textContent = "error: " + d.error;
-  else fsNavigate(fsCurrent + "\\" + name);  // jump into the new folder
+  else fsNavigate(fsCurrent + (fsCurrent.startsWith("/") ? "/" : "\\") + name.trim());  // jump into the new folder
 }
 
 function useFsFolder() {

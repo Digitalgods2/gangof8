@@ -10,7 +10,10 @@ import threading
 
 import pytest
 
-from gangof8 import config, executor, loop, skills
+from gangof8 import (
+    agent_calls, best_of, config, delegation, executor, package_work, peer_review,
+    run_actions, run_context, skills,
+)
 from gangof8.checkpoints import CheckpointStore
 from gangof8.goals import GoalStore
 from gangof8.governance import Governance
@@ -43,7 +46,7 @@ def test_model_response_actions_execute_in_dependency_order():
         ),
     ]
 
-    assert [action.kind for action in loop._ordered_actions(actions)] == [
+    assert [action.kind for action in run_actions._ordered_actions(actions)] == [
         "write_file", "install_deps", "build_artifact",
     ]
 
@@ -104,11 +107,11 @@ def test_legacy_settings_timeout_is_ignored_but_explicit_policy_is_honored():
     session = Session(
         session_id="s_timeout", cli_timeouts={"claude": 320},
         task=Task(task_id="t", session_id="s_timeout", text="build"))
-    assert loop._effective_agent_timeout(session, "claude", None) == 0
-    assert loop._effective_agent_timeout(session, "claude", 900) == 900
-    assert loop._effective_agent_timeout(session, "gemini", 360) == 360
-    assert loop._effective_agent_timeout(session, "claude", config.PANEL_RETRY_TIMEOUT) == 0
-    assert loop._effective_agent_timeout(
+    assert agent_calls._effective_agent_timeout(session, "claude", None) == 0
+    assert agent_calls._effective_agent_timeout(session, "claude", 900) == 900
+    assert agent_calls._effective_agent_timeout(session, "gemini", 360) == 360
+    assert agent_calls._effective_agent_timeout(session, "claude", config.PANEL_RETRY_TIMEOUT) == 0
+    assert agent_calls._effective_agent_timeout(
         session, "claude", config.FRONTIER_AUTHOR_TIMEOUT
     ) == 0
 
@@ -125,7 +128,7 @@ def test_final_batch_package_suppresses_even_late_repair_promotes(tmp_path):
         approvals=[approval], proposed_actions=[action],
         task=Task(task_id="t", session_id="s_batch", text="build"))
     store.save_session(session)
-    assert loop._suppress_package_promotes(session, store) == ["game.js"]
+    assert run_actions._suppress_package_promotes(session, store) == ["game.js"]
     assert action.status == "denied"
     assert approval.status == "denied"
     assert approval.resolved_at and approval.resolved_by == "system"
@@ -144,7 +147,7 @@ def test_contract_linked_module_defers_runtime_until_integration(tmp_path):
     session.proposed_actions = [ProposedAction(
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="src/invaders.js", status="executed", result_path=str(module))]
-    assert loop._verify_artifact_outputs(session, store, require_file=True)
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True)
     assert "runtime_deferred" in store.session_log_path(session.session_id).read_text(encoding="utf-8")
 
 
@@ -277,7 +280,7 @@ def test_best_of_n_winner_restores_a_single_nested_goal_contract_path(tmp_path):
     store = LogStore(tmp_path / "data")
     session = SessionManager(store).create("build src/app.js", source="goal")
     session.required_files = ["src/app.js"]
-    loop._ship_winner(session, store, "app.js", "export const app = true;\n", ["codex"])
+    best_of._ship_winner(session, store, "app.js", "export const app = true;\n", ["codex"])
     assert [a.filename for a in session.proposed_actions] == ["src/app.js", "src/app.js"]
 
 
@@ -342,9 +345,9 @@ def test_runtime_prelude_reads_current_session_sandbox_and_checks_hash(tmp_path,
     session.dependency_hashes = {
         "src/core.js": hashlib.sha256(source.read_bytes()).hexdigest(),
     }
-    assert "const Core" in loop._runtime_prelude(session, "src/feature.js")
+    assert "const Core" in run_context._runtime_prelude(session, "src/feature.js")
     source.write_text("const Core = { changed: true };\n", encoding="utf-8")
-    assert loop._runtime_prelude(session, "src/feature.js") == ""
+    assert run_context._runtime_prelude(session, "src/feature.js") == ""
 
 
 def test_dependency_collision_is_deferred_not_blamed_on_current_package(tmp_path):
@@ -373,7 +376,7 @@ def test_dependency_collision_is_deferred_not_blamed_on_current_package(tmp_path
         filename="src/games/asteroids.js", status="executed", result_path=str(target),
     )]
 
-    assert loop._verify_artifact_outputs(session, store, require_file=True)
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True)
     assert any("integration runtime deferred" in item for item in session.unresolved)
     assert not any("asteroids.js: does not run" in item for item in session.unresolved)
 
@@ -389,14 +392,14 @@ def test_acceptance_stage_preserves_nested_paths(tmp_path):
         session_id=session.session_id, kind="write_file", role=Role.implementer,
         filename="src/check.py", status="executed", result_path=str(delivered),
     )
-    assert loop._run_acceptance_checks(session, store, [action]) == []
+    assert run_actions._run_acceptance_checks(session, store, [action]) == []
 
 
 def test_persisted_none_acceptance_check_is_a_noop(tmp_path):
     store = LogStore(tmp_path / "data")
     session = SessionManager(store).create("old package plan", source="goal")
     session.acceptance_commands = ["NONE"]
-    assert loop._run_acceptance_checks(session, store, []) == []
+    assert run_actions._run_acceptance_checks(session, store, []) == []
 
 
 def test_same_path_goal_dependency_becomes_a_revision_target(tmp_path, monkeypatch):
@@ -465,7 +468,7 @@ def _revision_fixture(tmp_path):
 def test_in_place_revision_preserves_api_and_allows_the_intended_hash_change(tmp_path):
     store, session, target, source = _revision_fixture(tmp_path)
 
-    assert loop._prepare_in_place_revision(session, store)
+    assert run_context._prepare_in_place_revision(session, store)
     sandbox_file = executor.artifacts_dir(store.data_dir, session.session_id) / "arcade.txt"
     revised = source.replace(
         "class PlaceholderGame extends Game {}\n",
@@ -480,7 +483,7 @@ def test_in_place_revision_preserves_api_and_allows_the_intended_hash_change(tmp
         filename="arcade.txt", status="executed", result_path=str(sandbox_file),
     ))
 
-    assert loop._verify_artifact_outputs(session, store, require_file=True)
+    assert run_actions._verify_artifact_outputs(session, store, require_file=True)
     assert target.read_text(encoding="utf-8") == source  # no direct overwrite before approval
 
 
@@ -508,7 +511,7 @@ def test_revision_promotion_prefers_repaired_sandbox_over_stale_staging(tmp_path
 
 def test_in_place_revision_rejects_an_external_change_before_delivery(tmp_path):
     store, session, target, source = _revision_fixture(tmp_path)
-    assert loop._prepare_in_place_revision(session, store)
+    assert run_context._prepare_in_place_revision(session, store)
     sandbox_file = executor.artifacts_dir(store.data_dir, session.session_id) / "arcade.txt"
     sandbox_file.write_text(source + "class SpaceInvaders extends Game {}\n", encoding="utf-8")
     session.proposed_actions.append(ProposedAction(
@@ -517,7 +520,7 @@ def test_in_place_revision_rejects_an_external_change_before_delivery(tmp_path):
     ))
     target.write_text(source + "// changed by a human while the run was active\n", encoding="utf-8")
 
-    assert not loop._verify_artifact_outputs(session, store, require_file=True)
+    assert not run_actions._verify_artifact_outputs(session, store, require_file=True)
     assert any("revision base changed externally before delivery" in item for item in session.unresolved)
 
 
@@ -557,7 +560,7 @@ ArcadePortal.register(\"invaders\", \"SPACE INVADERS\", SpaceInvaders);
         assert "REVISION REVIEWER" in prompt
         return Contribution(round=0, role=Role.fact_validator, agent="reviewer", content="REVIEW: PASS")
 
-    paused = loop._run_in_place_revision(
+    paused = package_work._run_in_place_revision(
         session, manager, council, lead, reviewed, authored, Governance(store), store)
 
     assert not paused
@@ -585,16 +588,16 @@ def test_hand_typed_binary_file_does_not_satisfy_the_deliverable_format():
         session_id="s_fmt", kind="write_file", role=Role.implementer,
         filename="Book.pdf", status="executed", result_path="/tmp/Book.pdf")]
 
-    assert loop._produced_deliverable_formats(session) == set()
-    assert loop._missing_deliverable_formats(session) == ["pdf"]
+    assert run_context._produced_deliverable_formats(session) == set()
+    assert run_context._missing_deliverable_formats(session) == ["pdf"]
 
     session.proposed_actions.append(ProposedAction(
         session_id="s_fmt", kind="build_artifact", role=Role.implementer,
         args={"command": "python make.py",
               "produced_paths": json.dumps(["/tmp/Book.pdf"])},
         status="executed", result_path="/tmp/Book.pdf"))
-    assert loop._produced_deliverable_formats(session) == {"pdf"}
-    assert loop._missing_deliverable_formats(session) == []
+    assert run_context._produced_deliverable_formats(session) == {"pdf"}
+    assert run_context._missing_deliverable_formats(session) == []
 
 
 def test_missing_binary_records_the_output_defect_without_crashing_recovery(tmp_path):
@@ -617,7 +620,7 @@ def test_missing_binary_records_the_output_defect_without_crashing_recovery(tmp_
         deliverable_formats=["pdf"],
     )
 
-    assert not loop._verify_artifact_outputs(session, store, require_file=True)
+    assert not run_actions._verify_artifact_outputs(session, store, require_file=True)
     assert len(session.failure_records) == 1
     failure = session.failure_records[0]
     assert failure.category == "missing_deliverable"
@@ -645,7 +648,7 @@ def test_corrective_followup_reads_its_base_from_the_parent_sandbox(tmp_path):
         revision_source_spaces={"Book.pdf": "sandbox"},
         task=Task(task_id="t", session_id="s_child", text="the pdf is poor"))
 
-    found = loop._revision_source_for(session, data_dir, "Book.pdf")
+    found = run_context._revision_source_for(session, data_dir, "Book.pdf")
     assert found is not None and found.read_bytes() == b"%PDF-1.7 original"
 
     # Once the repair writes into the child's own sandbox, that copy must still
@@ -653,7 +656,7 @@ def test_corrective_followup_reads_its_base_from_the_parent_sandbox(tmp_path):
     child = executor.artifacts_dir(data_dir, "s_child")
     child.mkdir(parents=True, exist_ok=True)
     (child / "Book.pdf").write_bytes(b"%PDF-1.7 rewritten")
-    again = loop._revision_source_for(session, data_dir, "Book.pdf")
+    again = run_context._revision_source_for(session, data_dir, "Book.pdf")
     assert again == found
 
 
@@ -696,8 +699,8 @@ def test_answer_only_run_is_still_checked_by_a_second_model(tmp_path, monkeypatc
         seen.append(member.agent)
         return _Reply("REVIEW: PASS\n- none")
 
-    monkeypatch.setattr(loop, "_agent_call", fake_call)
-    loop._review_deliverable(session, council, _NamesOnly(["gemini", "glm", "qwen"]),
+    monkeypatch.setattr(peer_review, "_agent_call", fake_call)
+    peer_review._review_deliverable(session, council, _NamesOnly(["gemini", "glm", "qwen"]),
                              store, [], answer="A veloute is a blond roux plus stock.")
 
     assert session.review["verdict"] == "pass"
@@ -726,17 +729,17 @@ def test_a_lone_review_fail_does_not_veto_but_two_agreeing_ones_do(tmp_path, mon
 
     # First seat fails, second disagrees -> advisory only.
     session, council = _review_session("s_rev_split")
-    monkeypatch.setattr(loop, "_agent_call", replies(
+    monkeypatch.setattr(peer_review, "_agent_call", replies(
         ["REVIEW: FAIL\n- wrong kind of artifact", "REVIEW: PASS\n- none"]))
-    loop._review_deliverable(session, council, registry, store, [], answer="an answer")
+    peer_review._review_deliverable(session, council, registry, store, [], answer="an answer")
     assert session.review["verdict"] == "fail"
     assert session.review["confirmed"] is False
 
     # Both seats fail -> confirmed, and the findings are surfaced.
     session, council = _review_session("s_rev_agree")
-    monkeypatch.setattr(loop, "_agent_call", replies(
+    monkeypatch.setattr(peer_review, "_agent_call", replies(
         ["REVIEW: FAIL\n- wrong kind of artifact", "REVIEW: FAIL\n- agreed, it is a script"]))
-    loop._review_deliverable(session, council, registry, store, [], answer="an answer")
+    peer_review._review_deliverable(session, council, registry, store, [], answer="an answer")
     assert session.review["verdict"] == "fail"
     assert session.review["confirmed"] is True
     assert any("wrong kind of artifact" in u for u in session.unresolved)
@@ -794,7 +797,7 @@ def test_source_code_is_not_a_request_for_sourced_research():
     def asks(text):
         session = Session(session_id="s_src", task=Task(
             task_id="t", session_id="s_src", text=text))
-        return loop._requires_retrieved_research(session)
+        return run_context._requires_retrieved_research(session)
 
     assert not asks("Read enough of the source to explain what the app does.")
     assert not asks("Review the source code; is it open source?")
@@ -808,8 +811,8 @@ def test_quoted_path_arguments_reach_the_file_skills_unquoted():
     """Live: an app review asked for list_dir "Gemini Thumbnail Gen" and
     read_file 'Kids4/README.md' dozens of times; the quotes were read as part
     of the name, every such request failed, and the reports were incomplete."""
-    assert loop._unquote_path_arg('"Gemini Thumbnail Gen"') == "Gemini Thumbnail Gen"
-    assert loop._unquote_path_arg("'Kids4/README.md'") == "Kids4/README.md"
-    assert loop._unquote_path_arg("`chopgapv2`") == "chopgapv2"
-    assert loop._unquote_path_arg("C# Code") == "C# Code"
-    assert loop._unquote_path_arg("it's") == "it's"
+    assert delegation._unquote_path_arg('"Gemini Thumbnail Gen"') == "Gemini Thumbnail Gen"
+    assert delegation._unquote_path_arg("'Kids4/README.md'") == "Kids4/README.md"
+    assert delegation._unquote_path_arg("`chopgapv2`") == "chopgapv2"
+    assert delegation._unquote_path_arg("C# Code") == "C# Code"
+    assert delegation._unquote_path_arg("it's") == "it's"

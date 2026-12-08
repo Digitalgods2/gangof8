@@ -103,7 +103,7 @@ PANEL_VIEW = (
 
 
 _PORTFOLIO_FIELDS = (
-    "PURPOSE", "STACK", "DEPENDENCIES", "RUN", "AUDIENCE", "COMPLETENESS",
+    "PURPOSE", "FINDINGS", "STACK", "DEPENDENCIES", "RUN", "AUDIENCE", "COMPLETENESS",
     "IMPLEMENTED", "EVIDENCE", "MARKET", "DIFFERENTIATION", "MONETIZATION",
     "DEVELOPMENT DISTANCE", "LEVERAGE", "VERDICT", "NEXT STEPS",
 )
@@ -144,6 +144,7 @@ def _mock_portfolio_artifact(prompt: str) -> str:
         lines.append(f"APP: {name}")
         values = {
             "PURPOSE": "Offline mock workflow validation",
+            "FINDINGS": "not evaluated in offline mock mode",
             "STACK": "not established by reviewed files",
             "DEPENDENCIES": "not established by reviewed files",
             "RUN": "not established by reviewed files",
