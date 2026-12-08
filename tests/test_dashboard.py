@@ -288,6 +288,26 @@ def test_open_file_rejects_path_not_in_session_outputs(client, tmp_path):
     assert r.status_code == 403
 
 
+@pytest.mark.parametrize("name, opens", [
+    ("report.pdf", True), ("notes.MD", True), ("index.html", True), ("photo.png", True),
+    ("setup.bat", False), ("run.ps1", False), ("app.js", False), ("tool.py", False),
+    ("link.lnk", False), ("sheet.xlsm", False), ("report.pdf.exe", False), ("Makefile", False),
+])
+def test_open_file_shows_anything_runnable_in_its_folder(client, tmp_path, monkeypatch, name, opens):
+    """The button handed every file to the OS, which RUNS scripts and programs."""
+    from gangof8 import main as main_mod
+
+    written = tmp_path / name
+    written.write_text("x", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(main_mod.service, "get", lambda sid: {"files_changed": [str(written)]})
+    monkeypatch.setattr(main_mod, "_os_open", lambda path: calls.append("opened"))
+    monkeypatch.setattr(main_mod, "_os_show_in_folder", lambda path: calls.append("shown"), raising=False)
+    r = client.post("/files/open", json={"session_id": "s_1", "path": str(written)})
+    assert r.status_code == 200
+    assert calls == ["opened" if opens else "shown"]
+
+
 def test_enhance_amplifies_prompt_and_saves_a_copy(client):
     r = client.post("/enhance", json={"text": "write a haiku about rain"})
     assert r.status_code == 200

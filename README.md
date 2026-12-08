@@ -1306,7 +1306,7 @@ Common environment variables:
 | `GANGOF8_MAX_JUDGES` | Maximum blind judges | `3` |
 | `GANGOF8_JUDGE_FIRST_WAVE` | Judges called before early-stop evaluation | `2` |
 | `GANGOF8_BATCH_PROMOTE_DIFF_MAX_CHARS` | Aggregate final-batch diff display cap | `60000` |
-| `GANGOF8_ALLOW_REMOTE` | Explicitly allow non-loopback serving | unset |
+| `GANGOF8_ALLOW_REMOTE` | Allow non-loopback serving; `serve` also needs `--allow-remote` | unset |
 | `GANGOF8_AGENT_TIMEOUT_DEFAULT` | Optional narrower generic deadline; `0` uses the global call ceiling | `0` |
 | `GANGOF8_CLAUDE_TIMEOUT`, `GANGOF8_CODEX_TIMEOUT`, `GANGOF8_GEMINI_TIMEOUT` | Optional narrower per-CLI-seat deadline; `0` uses the global call ceiling | `0` |
 | `GANGOF8_DUO_PANEL_SIZE` | Seats a `duo` panel convenes (lead + reviewers) | `2` |
@@ -1384,8 +1384,13 @@ and a request another site makes on your behalf gets a 403. Ordinary links to
 the dashboard work; embedding it in another page does not. Scripts and `curl`
 are unaffected.
 
+The button beside a written file opens documents, web pages, images and media.
+Anything else, including scripts and programs, is shown in its folder instead,
+because opening it could run it.
+
 Binding to a non-loopback host requires both `--allow-remote` and
-`GANGOF8_ALLOW_REMOTE=1`. Only do this behind authenticated access. Even when
+`GANGOF8_ALLOW_REMOTE=1`; with only one of them `serve` refuses or stays local.
+Only do this behind authenticated access. Even when
 remote serving is enabled, other websites are still refused, and revealing a key
 or opening a local file still requires a request from this machine to
 `127.0.0.1` or `localhost`. The API itself does not add user authentication.

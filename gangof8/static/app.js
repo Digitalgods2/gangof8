@@ -245,6 +245,7 @@ async function saveTextFile(text, filename) {
 }
 
 // Open a written file with the host OS's default app (local app: same machine).
+// The server shows anything that could run in its folder instead.
 async function openFile(path) {
   if (!current || !path) return;
   try {
@@ -2971,11 +2972,11 @@ function renderDetail(s) {
         const manifest = new Map((runSummary.files || []).map(x => [x.path, x]));
         return `
       <div class="card"><h3>Files written</h3>
-        <div class="sub" style="margin-bottom:6px">Scratch files live in the council's sandbox/workspace. Your established folder is only touched by an approved <b>promote</b>. Use the <b>📎</b> button to open any file with your default app.</div>
+        <div class="sub" style="margin-bottom:6px">Scratch files live in the council's sandbox/workspace. Your established folder is only touched by an approved <b>promote</b>. Use the <b>📎</b> button to open a file with your default app; scripts and programs are shown in their folder instead of being run.</div>
         <ul class="filelist">${s.files_changed.map(f => {
           const entry = manifest.get(f);
           const digest = entry?.sha256 ? ` <span class="badge" title="SHA-256 integrity hash">sha256 ${esc(entry.sha256.slice(0, 12))}…</span>` : "";
-          return `<li class="mono filerow"><button class="filebtn" data-path="${escAttr(f)}" title="Open this file with your default app" onclick="openFile(this.dataset.path)">📎</button><span class="fpath">${esc(f)}</span> <span class="badge" style="font-size:10px">${inEst(f) ? "→ your folder (promoted)" : "sandbox (scratch)"}</span>${digest}</li>`;
+          return `<li class="mono filerow"><button class="filebtn" data-path="${escAttr(f)}" title="Open this file (scripts and programs are shown in their folder)" onclick="openFile(this.dataset.path)">📎</button><span class="fpath">${esc(f)}</span> <span class="badge" style="font-size:10px">${inEst(f) ? "→ your folder (promoted)" : "sandbox (scratch)"}</span>${digest}</li>`;
         }).join("")}</ul></div>`;
       })() : ""}
 

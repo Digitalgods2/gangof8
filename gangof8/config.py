@@ -13,7 +13,8 @@ DATA_DIR = Path(os.environ.get("GANGOF8_DATA", str(Path(__file__).resolve().pare
 
 # The dashboard can read local files, reveal locally stored API keys, and ask
 # the OS to open delivered files. It is therefore localhost-only by default.
-# Set GANGOF8_ALLOW_REMOTE=1 only behind an authenticated reverse proxy.
+# Set GANGOF8_ALLOW_REMOTE=1 (and pass `serve --allow-remote`) only behind an
+# authenticated reverse proxy.
 ALLOW_REMOTE_ENV = "GANGOF8_ALLOW_REMOTE"
 
 

@@ -14,7 +14,7 @@ import os
 import sys
 
 from gangof8.service import GangOf8Service
-from gangof8 import security
+from gangof8 import config, security
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -37,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--backend", default=None, choices=["mock", "cli"])
     p_serve.add_argument(
         "--allow-remote", action="store_true",
-        help="allow non-local clients; use only behind authenticated access",
+        help="allow non-local clients (also needs GANGOF8_ALLOW_REMOTE=1); "
+             "use only behind authenticated access",
     )
     sub.add_parser("pending", help="list pending approvals across sessions")
 
@@ -92,8 +93,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.backend:
             os.environ["GANGOF8_BACKEND"] = args.backend
-        if args.allow_remote:
-            os.environ["GANGOF8_ALLOW_REMOTE"] = "1"
+        # Remote mode has no login, so it takes both switches: one forgotten
+        # variable or one copied command line must not be enough.
+        if args.allow_remote and not security.remote_access_allowed():
+            parser.error(f"--allow-remote also needs {config.ALLOW_REMOTE_ENV}=1; "
+                         "use them only behind authenticated access")
+        if security.remote_access_allowed() and not args.allow_remote:
+            del os.environ[config.ALLOW_REMOTE_ENV]
+            print(f"{config.ALLOW_REMOTE_ENV} is set, but --allow-remote was not given: "
+                  "serving this machine only")
         # Lets the Service constructed during app import (below, via uvicorn's
         # string-based app resolution) detect whether another instance already
         # owns this port — see Service._another_instance_is_live.

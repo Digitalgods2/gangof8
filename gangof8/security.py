@@ -38,7 +38,8 @@ def validate_bind_host(host: str) -> None:
         return
     raise ValueError(
         f"refusing to bind Gang of 8 to non-local host {host!r}; "
-        f"set {config.ALLOW_REMOTE_ENV}=1 only behind authenticated access"
+        f"it needs both --allow-remote and {config.ALLOW_REMOTE_ENV}=1, "
+        "and only behind authenticated access"
     )
 
 

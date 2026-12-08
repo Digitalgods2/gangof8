@@ -544,11 +544,33 @@ def _os_open(path: str) -> None:
         subprocess.Popen(["xdg-open", path])
 
 
+def _os_show_in_folder(path: str) -> None:
+    if sys.platform.startswith("win"):
+        explorer = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        # One string: Explorer needs the quotes around the path alone.
+        subprocess.Popen(f'"{explorer}" /select,"{path}"')
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", path])
+    else:
+        subprocess.Popen(["xdg-open", os.path.dirname(path)])
+
+
+# Types the OS displays. For anything else "open" can mean "run" (on Windows
+# even .js and .py can), so those files are shown in their folder instead.
+_VIEWABLE = frozenset({
+    ".txt", ".md", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".css",
+    ".html", ".htm", ".pdf", ".docx", ".xlsx", ".pptx",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico",
+    ".mp3", ".wav", ".mp4", ".mov", ".webm",
+})
+
+
 @app.post("/files/open")
 def open_file(body: OpenFileIn, request: Request) -> dict:
-    """Open one of a session's written files with the OS default app. Guarded:
-    the path MUST be one of the files the session actually wrote (its
-    files_changed list), so this can never open an arbitrary file on disk."""
+    """Open one of a session's written files with the OS default app, or show it
+    in its folder if opening could run it. Guarded: the path MUST be one of the
+    files the session actually wrote (its files_changed list), so this can never
+    open an arbitrary file on disk."""
     _require_sensitive_local(request, "opening local files")
     data = service.get(body.session_id)
     if data is None:
@@ -558,8 +580,10 @@ def open_file(body: OpenFileIn, request: Request) -> dict:
         raise HTTPException(status_code=403, detail="file is not one of this session's outputs")
     if not os.path.isfile(body.path):
         raise HTTPException(status_code=404, detail="file no longer exists on disk")
+    path = os.path.abspath(body.path)
+    opens = os.path.splitext(path)[1].lower() in _VIEWABLE
     try:
-        _os_open(body.path)
+        (_os_open if opens else _os_show_in_folder)(path)
     except Exception as e:  # noqa: BLE001 — surface any OS-open failure to the UI
         raise HTTPException(status_code=500, detail=f"could not open file: {e}")
     return {"ok": True, "opened": body.path}

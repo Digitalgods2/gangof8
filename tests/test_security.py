@@ -107,3 +107,45 @@ def test_remote_mode_serves_other_names_but_keeps_local_actions_local(api, monke
 
 def test_a_key_is_never_revealed_by_a_plain_link(api):
     assert api.get(REVEAL).status_code == 405
+
+
+# --- remote mode takes two deliberate switches --------------------------------
+
+@pytest.fixture()
+def serve(monkeypatch):
+    """Run `serve` without starting a server; returns whether remote mode was on."""
+    import uvicorn
+
+    import cli
+
+    started = []
+    monkeypatch.setenv("GANGOF8_PORT", "8790")  # serve sets it; restore it afterwards
+    monkeypatch.setattr(uvicorn, "run",
+                        lambda *a, **k: started.append(security.remote_access_allowed()))
+
+    def run(*args, env):
+        monkeypatch.setenv("GANGOF8_ALLOW_REMOTE", env)
+        try:
+            cli.main(["serve", *args])
+        except SystemExit:
+            assert not started
+            return "refused"
+        return started.pop()
+
+    return run
+
+
+def test_serve_needs_both_switches_for_remote_mode(serve, capsys):
+    lan = ("--host", "0.0.0.0")
+    assert serve(env="") is False
+    assert serve("--allow-remote", *lan, env="1") is True
+    assert serve("--allow-remote", env="1") is True  # behind a proxy on this machine
+    # the flag alone
+    assert serve("--allow-remote", *lan, env="") == "refused"
+    assert serve("--allow-remote", env="") == "refused"
+    assert "GANGOF8_ALLOW_REMOTE=1" in capsys.readouterr().err
+    # the variable alone: never reachable from the network, and it says so
+    assert serve(*lan, env="1") == "refused"
+    assert "--allow-remote" in capsys.readouterr().err
+    assert serve(env="1") is False
+    assert "--allow-remote" in capsys.readouterr().out

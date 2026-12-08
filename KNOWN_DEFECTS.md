@@ -63,6 +63,20 @@ than the governance boundary allows, none of them needing an approval.
     add an event handler with full access to the local API.
   - Resolution: `esc()` escapes quotes as well, which covers every attribute.
 
+- **GO8-043 - The open-file button runs generated scripts**
+  - Status: fixed on 2026-12-08.
+  - Every written file was handed to the OS default action, which runs a `.bat`.
+  - Resolution: only a fixed list of document, web, image and media types is
+    opened. Any other file is shown in its folder.
+
+- **GO8-044 - One switch is enough to turn on remote mode**
+  - Status: fixed on 2026-12-08.
+  - The docs required `--allow-remote` and `GANGOF8_ALLOW_REMOTE=1`, but the flag
+    set the variable itself and the variable worked without the flag.
+  - Resolution: `serve` refuses the flag alone. With the variable alone it stays
+    local and says so.
+  - Remaining: remote mode still has no login of its own.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)
