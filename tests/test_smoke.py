@@ -5,7 +5,11 @@ would have caught the Centipede that read as complete, won a unanimous 5-judge
 vote, and showed a black screen because draw() touched an uninitialised array.
 """
 
+import json
 import shutil
+import socket
+import subprocess
+import sys
 
 import pytest
 
@@ -305,3 +309,69 @@ def test_harness_failure_is_overridden_when_the_real_browser_passes(monkeypatch)
 
     # non-web content cannot be browser-confirmed: harness verdict stands
     assert ba.confirms_runtime_failure("text", ".txt") is True
+
+
+def test_model_script_cannot_reach_the_machine(tmp_path, monkeypatch):
+    """The smoke test runs model-written code with no approval, so that code
+    must not reach files, programs, other processes or secrets."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-fake-secret")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private", encoding="utf-8")
+    written = tmp_path / "written.txt"
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    page = """<!doctype html><script>
+    const leaks = [];
+    const attempt = (name, fn) => { try { if (fn()) leaks.push(name); } catch (e) {} };
+    attempt("read", () => require("fs").readFileSync(%s, "utf8"));
+    attempt("write", () => { require("fs").writeFileSync(%s, "x"); return true; });
+    attempt("exec", () => require("child_process").execSync("whoami").length);
+    attempt("sqlite", () => new (require("node:sqlite").DatabaseSync)(%s));
+    attempt("env", () => process.env.OPENROUTER_API_KEY);
+    attempt("kill", () => process.kill(%d));
+    if (leaks.length) throw new Error("LEAKED " + leaks.join(", "));
+    </script>""" % (json.dumps(str(secret)), json.dumps(str(written)), json.dumps(str(written)),
+                    bystander.pid)
+    try:
+        ran, testable, detail, _dyn = smoke.smoke_source(page, ".html")
+        assert ran is True and testable is True, detail
+        assert not written.exists()
+        assert bystander.poll() is None, "the script killed another process"
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@pytest.mark.parametrize("request_js", [
+    'fetch("http://127.0.0.1:%d/").catch(() => {});',
+    'new WebSocket("ws://127.0.0.1:%d/").onerror = () => {};',
+    'require("net").connect(%d, "127.0.0.1").on("error", () => {});',
+])
+def test_model_script_cannot_reach_the_network(request_js):
+    """The coordinator's own API, approvals included, is one local request away."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(1)
+        smoke.smoke_source(request_js % listener.getsockname()[1], ".js", timeout_s=5)
+        with pytest.raises(TimeoutError):
+            listener.accept()
+
+
+def test_node_script_needing_file_access_is_skipped_not_failed(tmp_path):
+    """A .js deliverable may be a legitimate Node script. Denying its file
+    access proves nothing about it, so it must not be sent back for repair."""
+    target = tmp_path / "report.txt"
+    ran, testable, detail, _dyn = smoke.smoke_source(
+        "require('fs').writeFileSync(%s, 'x');" % json.dumps(str(target)), ".js")
+    assert ran is True and testable is False, detail
+    assert not target.exists()
+
+    # A refused request must not hide a genuine crash in the same file.
+    ran, testable, detail, _dyn = smoke.smoke_source(
+        "fetch('https://example.invalid/'); var a; a.b.c = 1;", ".js")
+    assert ran is False and testable is True, detail
+
+
+def test_node_without_a_full_sandbox_never_runs_the_script(monkeypatch):
+    monkeypatch.setattr(smoke, "_sandbox_node", lambda node: "")
+    ran, testable, detail, _dyn = smoke.smoke_source("var a; a.b.c = 1;", ".js")
+    assert ran is True and testable is False
+    assert "Node 25" in detail

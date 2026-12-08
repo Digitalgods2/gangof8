@@ -1,5 +1,32 @@
 # Gang of Eight — Confirmed Defects
 
+## December 8 safety assessment
+
+Three places where model-written code or a model seat reached further than the
+governance boundary allows, none of them needing an approval.
+
+- **GO8-036 - The smoke test runs model-written JavaScript unconfined**
+  - Status: fixed on 2026-12-08.
+  - `smoke.py` ran the script in plain Node with the coordinator's environment.
+    It could read and write files, start programs, stop other processes, read
+    API keys and call the local approval API.
+  - Resolution: Node's permission mode, an empty environment, and a harness
+    that refuses every Node built-in module. A Node older than 25 cannot block
+    the network, so there the check is skipped rather than run unconfined.
+
+- **GO8-037 - A static check can execute code from the checked folder**
+  - Status: fixed on 2026-12-08.
+  - `node --check` resolved the program path the model typed (GO8-024 fixed
+    only the approved commands), and `python -m py_compile` imported a
+    `py_compile.py` from the checked folder.
+  - Resolution: node resolves by name on PATH; Python runs isolated (`-I`).
+
+- **GO8-038 - The Claude seat loads the user's own Claude Code setup**
+  - Status: fixed on 2026-12-08.
+  - `--tools ""` removes only built-in tools, so hooks, skills and connectors
+    still loaded, adding about 100k tokens to a one-word call.
+  - Resolution: the seat runs with `--safe-mode --no-session-persistence`.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)

@@ -40,6 +40,12 @@ from ..models import Role
 from ..registry import AdapterResult, AgentCallStopped, AgentError
 
 
+# ``--tools ""`` removes only Claude Code's built-in tools. Without safe mode the
+# seat also loads the user's own hooks, skills, CLAUDE.md and connectors: a live
+# seat was offered 92 tools, Gmail send among them, and carried ~100k tokens of
+# setup per call. Login and model selection still work in safe mode.
+_CLAUDE_ISOLATION = ["--tools", "", "--safe-mode", "--no-session-persistence"]
+
 _OPAQUE_SUFFIXES = {
     ".7z", ".avi", ".docx", ".gif", ".gz", ".ico", ".jpeg", ".jpg",
     ".mov", ".mp3", ".mp4", ".pdf", ".png", ".pptx", ".tar", ".webp",
@@ -486,7 +492,7 @@ class CliAdapter:
     def _run_claude(self, prompt: str, timeout_s: int) -> tuple[str, Optional[str]]:
         """Returns (content, model): the CLI's JSON result names the model that
         actually ran (modelUsage keys), so an unpinned seat is still attributable."""
-        cmd = ["claude", "-p", "--output-format", "json", "--tools", ""]
+        cmd = ["claude", "-p", "--output-format", "json", *_CLAUDE_ISOLATION]
         if self.model:
             cmd += ["--model", self._claude_model_id()]
         out, err, rc = self._exec_raw(cmd, prompt, timeout_s)
@@ -530,7 +536,7 @@ class CliAdapter:
             })
         message = {"type": "user", "message": {"role": "user", "content": content}}
         cmd = ["claude", "-p", "--output-format", "stream-json",
-               "--input-format", "stream-json", "--verbose", "--tools", ""]
+               "--input-format", "stream-json", "--verbose", *_CLAUDE_ISOLATION]
         if self.model:
             cmd += ["--model", self._claude_model_id()]
         out = self._exec(cmd, json.dumps(message) + "\n", timeout_s)

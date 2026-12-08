@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import threading
 
 import pytest
@@ -185,6 +187,40 @@ def test_only_static_checks_auto_run_and_shell_forms_are_never_executed(tmp_path
         validation.approved_test_argv("cmd /c whoami")
     with pytest.raises(validation.ValidationCommandError, match="shell"):
         validation.approved_test_argv("pytest -q; whoami")
+
+
+def test_static_check_never_runs_code_from_the_checked_folder(tmp_path):
+    """A static check runs with no approval, so it must use the real tools: not
+    a program path the model typed, and not a module that shadows py_compile."""
+    store = LogStore(tmp_path / "data")
+    governance = Governance(store)
+    session = SessionManager(store).create("validate", source="test")
+    root = tmp_path / "work"
+    root.mkdir()
+    session.workspace_root = str(root)
+    marker = root / "model-code-ran.txt"
+    (root / "check.py").write_text("answer = 42\n", encoding="utf-8")
+    (root / "app.js").write_text("var answer = 42;\n", encoding="utf-8")
+    (root / "py_compile.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    if os.name == "nt":
+        (root / "node.cmd").write_text(f'@echo x>"{marker}"\n', encoding="utf-8")
+    else:
+        fake = root / "node"
+        fake.write_text(f'#!/bin/sh\n: > "{marker}"\n', encoding="utf-8")
+        fake.chmod(0o755)
+
+    commands = ["python -m py_compile check.py"]
+    if shutil.which("node"):
+        commands.append(f"{root / 'node'} --check app.js")
+    for command in commands:
+        action = ProposedAction(
+            session_id=session.session_id, kind="run_tests", role=Role.implementer,
+            args={"command": command, "target": "workspace"},
+        )
+        assert governance.authorize_action(session, action) is None
+        assert "[passed]" in executor.execute(session, action, store.data_dir)
+        assert not marker.exists(), command
 
 
 def test_build_plan_without_outputs_is_parked_not_silently_completed(tmp_path):

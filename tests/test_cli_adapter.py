@@ -289,6 +289,23 @@ def test_claude_vision_sends_image_content_block(stub_run, tmp_path):
     assert any(b.get("type") == "text" for b in blocks)
 
 
+@pytest.mark.parametrize("with_image", [False, True])
+def test_claude_seat_never_loads_the_users_own_setup(stub_run, tmp_path, with_image):
+    """``--tools ""`` only removes built-in tools. Without safe mode the seat
+    also loads the user's hooks, skills and connectors (mail included)."""
+    images = None
+    if with_image:
+        img = tmp_path / "pic.png"
+        img.write_bytes(b"\x89PNG fake")
+        images = [{"path": str(img), "media_type": "image/png"}]
+    calls = stub_run(_Proc(stdout=json.dumps(
+        {"type": "result", "is_error": False, "result": "ok"})))
+    CliAdapter("claude").call(Role.researcher, "x", timeout_s=30, images=images)
+    assert ("stream-json" in calls["cmd"]) is with_image
+    assert "--safe-mode" in calls["cmd"]
+    assert "--no-session-persistence" in calls["cmd"]
+
+
 def test_codex_vision_attaches_image_flag(monkeypatch, tmp_path):
     img = tmp_path / "shot.png"
     img.write_bytes(b"\x89PNG fake")

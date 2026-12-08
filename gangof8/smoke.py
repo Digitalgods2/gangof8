@@ -13,10 +13,17 @@ frames — the exact window that crash lived in.
 Only DETECTED crashes block. A file we cannot execute (unknown type, no Node)
 is reported testable=False and never blocks — we gate on what we can prove, and
 report honestly what we cannot.
+
+The script is model-written and runs with NO approval, so it is confined twice:
+Node's permission mode denies files, programs and network, and the harness
+refuses every Node built-in module (permission mode alone let node:sqlite write
+files). It also gets none of the coordinator's environment, where API keys live.
+A Node that cannot do this never runs the script.
 """
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -33,6 +40,15 @@ _WEB_SUFFIXES = (".html", ".htm", ".js", ".mjs")
 # loop a few times — that is where a first-frame crash surfaces.
 _HARNESS = r"""
 'use strict';
+// Must stay first: a web page has no Node modules and cannot signal processes.
+{
+  const { isBuiltin, registerHooks } = require("module");
+  registerHooks({ resolve(name, context, next){
+    if (isBuiltin(name)) throw new Error("ERR_ACCESS_DENIED: Node module '" + name + "' is not available to a web page");
+    return next(name, context);
+  } });
+  process._kill = process._debugProcess = process.getBuiltinModule = undefined;
+}
 // Some of these names are predefined and read-only on newer Node (navigator,
 // performance) — assign defensively so the harness never dies before the
 // script under test even runs.
@@ -345,6 +361,18 @@ def is_web_file(path) -> bool:
     return Path(path).suffix.lower() in _WEB_SUFFIXES
 
 
+@functools.lru_cache(maxsize=None)
+def _sandbox_node(node: str) -> str:
+    """The real executable behind ``node`` when its permission mode also covers
+    the network (Node 25+), else "". Resolving past a version-manager shim lets
+    the script run without the environment such a shim needs."""
+    probe = ("const f = process.allowedNodeEnvironmentFlags;"
+             "console.log(f.has('--permission') && f.has('--allow-net') ? process.execPath : '')")
+    r = subprocess.run([node, "-e", probe], capture_output=True, text=True,
+                       encoding="utf-8", timeout=25)
+    return r.stdout.strip()
+
+
 def _run_smoke(
     text: str, suffix: str, timeout_s: int, prelude: str,
 ) -> tuple[bool, bool, str, Optional[bool], int]:
@@ -369,13 +397,23 @@ def _run_smoke(
         if not scripts:
             return True, False, "no <script> to execute", None, 0
         src = "\n".join(scripts)
+    try:
+        node = _sandbox_node(node)
+    except (OSError, subprocess.SubprocessError):
+        node = ""
+    if not node:
+        return True, False, "runtime test skipped — needs Node 25 or newer to run it safely", None, 0
     harness = _HARNESS.replace("__SCRIPT__", src)
     fd, tmp = tempfile.mkstemp(suffix=".js", prefix="gangof8_smoke_")
     os.close(fd)
+    tmp = os.path.realpath(tmp)  # permission paths are matched after symlinks
+    # Node needs SystemRoot to start on Windows; nothing else is passed on.
+    env = {k: os.environ[k] for k in ("SystemRoot",) if k in os.environ}
     try:
         Path(tmp).write_text(harness, encoding="utf-8")
         try:
-            r = subprocess.run([node, tmp], capture_output=True, text=True, timeout=timeout_s)
+            r = subprocess.run([node, "--permission", f"--allow-fs-read={tmp}", tmp],
+                               capture_output=True, text=True, timeout=timeout_s, env=env)
         except subprocess.TimeoutExpired:
             return False, True, "runtime hung on load (possible infinite loop before first frame)", None, 0
     finally:
@@ -391,10 +429,17 @@ def _run_smoke(
             return True, True, "loads, but renders a static/frozen screen (no motion under input)", False, 0
         return True, True, "ran clean" + (" and shows motion under input" if dynamic else ""), dynamic, 0
     m = re.search(r"SMOKE_THREW:(.*)", out)
+    ce = re.search(r"SMOKE_CONSOLE_ERROR:(.*)", out)
+    reported = (m or ce).group(1) if (m or ce) else ""
+    if suffix in (".js", ".mjs") and (
+            "ERR_ACCESS_DENIED" in reported or "Access to this API has been restricted" in reported):
+        # Possibly a legitimate Node script rather than a web one: being refused
+        # file access says nothing about whether it works. Only the reported
+        # error counts; a refused request logged later must not hide a crash.
+        return True, False, "runtime test skipped — the script needs Node's own modules", None, 0
     if m:
         detail = "threw on load — " + m.group(1).strip()[:200]
         return False, True, detail, None, _first_source_line(out)
-    ce = re.search(r"SMOKE_CONSOLE_ERROR:(.*)", out)
     if ce:
         # Same standard as the release browser gate: a boot that logs
         # console.error is a failed boot, even when nothing threw.

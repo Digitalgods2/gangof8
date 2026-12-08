@@ -141,18 +141,22 @@ def static_check_argv(command: str, cwd: Path) -> list[str]:
 
     - ``node --check path/to/file.js`` parses JavaScript without running it.
     - ``python -m py_compile path/to/file.py`` compiles Python without running it.
+
+    These run with no approval, so nothing in the checked folder may be executed:
+    node resolves by NAME on PATH, never the path the model typed, and Python
+    runs isolated (-I) so a local py_compile.py cannot shadow the real module.
     """
     args = _split(command)
     program = Path(args[0]).name.lower()
     if program in {"node", "node.exe"} and len(args) == 3 and args[1] == "--check":
-        node = shutil.which(args[0])
+        node = shutil.which("node")
         if not node:
             raise ValidationCommandError("node is not available for static validation")
         return [node, "--check", _inside(cwd, args[2])]
     if (program in {"python", "python.exe", "python3", "py", "py.exe"}
             and len(args) >= 4 and args[1:3] == ["-m", "py_compile"]):
         files = [_inside(cwd, item) for item in args[3:]]
-        return [sys.executable, "-m", "py_compile", *files]
+        return [sys.executable, "-I", "-m", "py_compile", *files]
     raise ValidationCommandError(
         "automatic CHECK supports only 'node --check <file.js>' or "
         "'python -m py_compile <file.py>'; use RUNTESTS for an approved functional test"

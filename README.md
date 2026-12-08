@@ -946,7 +946,9 @@ handler, including when resuming older persisted sessions.
 
 - Python 3.12 or later
 - A modern browser
-- Node.js only if you want JavaScript syntax checks during development
+- Node.js 25 or newer (26 LTS recommended) for the JavaScript runtime checks.
+  Model-written scripts run confined, with no file, program or network access;
+  without a Node that can do this, those checks are skipped
 - For the real backend: one or more supported model CLIs installed on `PATH`
   and authenticated
 - For optional API seats: an OpenRouter API key
