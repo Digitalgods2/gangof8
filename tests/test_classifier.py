@@ -178,6 +178,10 @@ def test_attached_arcade_repair_is_code_not_action():
 
     assert cls.task_type == TaskType.code
     assert cls.produces_output is True
+    assert cls.tools_allowed is True
+    assert cls.needs_design is True
+    assert cls.risk.value == "none"
+    assert "attached code artifact" in cls.rationale
 
 
 def test_read_only_portfolio_report_is_research_not_action():
@@ -191,10 +195,6 @@ def test_read_only_portfolio_report_is_research_not_action():
     assert cls.produces_output is True
     assert cls.tools_allowed is True
     assert cls.risk.value == "none"
-    assert cls.tools_allowed is True
-    assert cls.needs_design is True
-    assert cls.risk.value == "none"
-    assert "attached code artifact" in cls.rationale
 
 
 def test_delete_attached_code_file_remains_an_action():
