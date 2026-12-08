@@ -98,6 +98,17 @@ def report_progress(chars: int = 0, detail: str = "output", tail: str = "") -> N
             pass
 
 
+def _descendants(pid: int) -> list[int]:
+    """Every process below `pid`, parents first (macOS/Linux)."""
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
+                             text=True, timeout=10, check=False).stdout
+    pairs = [tuple(map(int, line.split())) for line in listing.splitlines()]
+    found = [pid]
+    for parent in found:
+        found.extend(child for child, above in pairs if above == parent)
+    return found[1:]
+
+
 def kill_tree(proc) -> None:
     """Kill a CLI seat's WHOLE process tree, not just the process we spawned.
 
@@ -119,10 +130,17 @@ def kill_tree(proc) -> None:
         except (OSError, subprocess.SubprocessError):
             pass
     elif pid:
+        # Not the process group: a seat shares the server's, so that Ctrl-C and
+        # closing the terminal reach it too. Killing the group killed the server.
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (OSError, AttributeError, ProcessLookupError):
-            pass
+            below = _descendants(pid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            below = []
+        for child in below:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
     try:
         proc.kill()
     except Exception:  # noqa: BLE001 — already gone is success

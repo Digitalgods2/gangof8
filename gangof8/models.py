@@ -268,6 +268,9 @@ class ApprovalRequest(BaseModel):
     execution_policy: ApprovalPolicy = ApprovalPolicy.manual
     scope_reason: str = ""
     artifact_hashes: dict[str, str] = {}
+    # Hashes of the file to deliver and of the file it replaces, as the diff in
+    # `details` showed them. Empty for anything but a single-file promote.
+    promote_state: str = ""
 
 
 class ProposedAction(BaseModel):

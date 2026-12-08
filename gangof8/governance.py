@@ -32,6 +32,10 @@ class BudgetExceeded(Exception):
     pass
 
 
+# `resolved_by` of an approval whose file changed after its diff was shown.
+CHANGED = "changed_after_review"
+
+
 def _is_destructive_promote(session: Session, data_dir: Path, action, skill) -> bool:
     """Whether this promote would gut a file the user already has.
 
@@ -167,8 +171,10 @@ class Governance:
         # A standing grant ("approve all <category>" on an earlier approval in
         # THIS session) clears the action without another pause — one deliberate
         # human decision instead of N identical clicks.
-        if skill.category in session.standing_approvals and not _is_destructive_promote(
-                session, self.store.data_dir, action, skill):
+        changed = any(a.action_ref == action.action_id and a.resolved_by == CHANGED
+                      for a in session.approvals)
+        if (skill.category in session.standing_approvals and not changed
+                and not _is_destructive_promote(session, self.store.data_dir, action, skill)):
             self.store.log_event(
                 session.session_id, "standing_approval_used",
                 {"action_id": action.action_id, "kind": action.kind,
@@ -177,7 +183,7 @@ class Governance:
             return None
         # promote is the one gate that writes real user code: name the target
         # and attach the diff so the human approves with full sight of the change.
-        details = None
+        details, state = None, ""
         if skill.category == "promote":
             if action.kind == "promote_batch":
                 import json
@@ -235,8 +241,11 @@ class Governance:
                     {"filename": fname, "old_bytes": old_size,
                      "new_bytes": new_size, "removed_fraction": round(removed, 4)},
                 )
+            if changed:
+                summary += " — the file changed after you approved it, so please check again"
             try:
-                from .skills import promote_diff
+                from .skills import promote_diff, promote_state
+                state = promote_state(session, self.store.data_dir, fname)
                 details = promote_diff(session, self.store.data_dir, fname)
             except Exception as e:  # noqa: BLE001 — never let preview failure block the gate
                 details = f"(could not build diff preview: {e})"
@@ -262,7 +271,25 @@ class Governance:
             risk=skill.risk,
             action_ref=action.action_id,
             details=details,
+            promote_state=state,
         )
+
+    def approval_is_stale(
+        self, session: Session, action: ProposedAction, approval: ApprovalRequest,
+    ) -> bool:
+        """Retire an approved promote whose file or target is no longer what the
+        human saw. The caller asks again, with the new difference."""
+        if not approval.promote_state:
+            return False
+        from .skills import promote_state
+        now = promote_state(session, self.store.data_dir, action.filename)
+        council, target = now.split(":")
+        if now == approval.promote_state or council == target:
+            return False
+        approval.status, approval.resolved_by = "denied", CHANGED
+        self.store.log_event(session.session_id, "approval_superseded",
+                             {"approval_id": approval.approval_id, "reason": CHANGED})
+        return True
 
     def _deny_action(self, session: Session, action: ProposedAction, reason: str) -> None:
         action.status = "denied"
@@ -275,7 +302,7 @@ class Governance:
     def request_approval(
         self, session: Session, action: str, category: str,
         risk: Risk = Risk.medium, action_ref: str | None = None,
-        details: str | None = None,
+        details: str | None = None, promote_state: str = "",
     ) -> ApprovalRequest:
         policy = session.approval_policy
         artifact_hashes = dict(
@@ -290,6 +317,7 @@ class Governance:
                 if policy == ApprovalPolicy.god_mode else ""
             ),
             artifact_hashes=artifact_hashes,
+            promote_state=promote_state,
         )
         session.approvals.append(approval)
         self.store.log_event(session.session_id, "approval_requested", approval.model_dump())

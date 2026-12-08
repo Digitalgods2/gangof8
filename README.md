@@ -1487,6 +1487,11 @@ the delivery semantics with which they were created. Functional code execution
 can still require a separate safety approval even when file promotion is
 batched.
 
+### An approval came back after I approved it
+
+The file changed between the diff you saw and the delivery. The new card shows the
+current difference; nothing was overwritten.
+
 ### A goal is paused after a restart
 
 This now means the interrupted work depended on an operating-system model

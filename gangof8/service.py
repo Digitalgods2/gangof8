@@ -14,8 +14,10 @@ import hashlib
 import os
 import re
 import shutil
+import threading
 import time
 import traceback
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -294,6 +296,9 @@ class GangOf8Service:
         self._model_catalog_cache: Optional[tuple[float, dict]] = None
         self._or_catalog_cache: Optional[tuple[float, dict]] = None
         self._jev_cache: dict[str, tuple[float, dict]] = {}
+        # Starting and finishing packages both load a goal, change it and save
+        # it. Without one lock per goal the slower of two saves undid the other.
+        self._goal_locks: dict[str, threading.RLock] = defaultdict(threading.RLock)
         self.jev: Optional[JevDecisionClient] = None
         self._apply_settings(backend=backend)
         # Crash recovery: a previous process may have died mid-run (e.g. a
@@ -1979,7 +1984,7 @@ class GangOf8Service:
         try:
             if not root.is_dir():
                 return {"removed": 0}
-            active = {s.get("session_id") for s in self.store.list_sessions(limit=500)
+            active = {s.get("session_id") for s in self.store.list_sessions(limit=None)
                       if s.get("status") not in ("done", "cancelled")}
             dirs = [d for d in root.iterdir() if d.is_dir() and d.name.startswith("s_")]
             dirs.sort(key=lambda d: _dir_mtime(d), reverse=True)
@@ -4763,11 +4768,12 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         Contract-only edges are intentionally absent from ``_package_ready``:
         their declared interface is enough for parallel authoring.
         """
-        current = self.goals.get(goal.goal_id) or goal
-        if current.status == "running" and self._pause_goal_over_budget(current):
-            self.goals.save(current)
-            return
-        self._route_around_unavailable_owners(current)
+        with self._goal_locks[goal.goal_id]:
+            current = self.goals.get(goal.goal_id) or goal
+            if current.status == "running" and self._pause_goal_over_budget(current):
+                self.goals.save(current)
+                return
+            self._route_around_unavailable_owners(current)
         ready = [i for i in range(len(current.milestones)) if self._package_ready(current, i)]
         if ready:
             self._sys_log("goal_package_wave_started",
@@ -5637,8 +5643,10 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         goal.phase = phase
         return item
 
-    def _start_milestone(self, goal: Goal, index: int, background: bool) -> Optional[Session]:
-        """Create a session, then atomically bind it to one live goal epoch."""
+    def _bind_milestone_session(
+        self, goal: Goal, index: int,
+    ) -> Optional[tuple[Goal, Session]]:
+        """Create a session and atomically bind it to one live goal epoch."""
         current = self.goals.get(goal.goal_id)
         if (current is None or current.status != "running" or current.epoch != goal.epoch
                 or not (0 <= index < len(current.milestones))):
@@ -5683,6 +5691,16 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             checkpoint_id=milestone.active_verified_checkpoint_id,
         )
         self.goals.save(bound)
+        return bound, session
+
+    def _start_milestone(self, goal: Goal, index: int, background: bool) -> Optional[Session]:
+        """Bind a fresh session to the package, then run it outside the goal lock."""
+        with self._goal_locks[goal.goal_id]:
+            started = self._bind_milestone_session(goal, index)
+        if started is None:
+            return None
+        bound, session = started
+        milestone = bound.milestones[index]
         prior_hashes: dict[str, str] = {}
         for prior in bound.milestones:
             if prior.status == "done":
@@ -7292,6 +7310,44 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             {"goal_id": goal.goal_id, "model_calls_added": 0},
         )
         self._authorize_goal_release(session, linked_goal=goal)
+        self._adopt_finished_release(goal)
+
+    def _adopt_finished_release(self, goal: Goal) -> None:
+        """God mode can authorize and complete the release synchronously.
+
+        Reflect that durable result in the leased object the caller is about to
+        save, instead of overwriting it with awaiting_release."""
+        persisted = (self.goals.get(goal.goal_id)
+                     if goal.approval_policy == ApprovalPolicy.god_mode else None)
+        if persisted is not None:
+            goal.status = persisted.status
+            goal.release_status = persisted.release_status
+            goal.last_error = persisted.last_error
+            goal.recovery_state = persisted.recovery_state
+            goal.phase = persisted.phase
+            goal.work_items = list(persisted.work_items)
+
+    def _resume_release_after_restart(self, goal_id: str) -> None:
+        """Every package is done; redo the release step and save what it decided."""
+        with self._goal_locks[goal_id]:
+            goal = self.goals.claim_worker_lease(
+                goal_id, {"running", "draining", "awaiting_release"})
+            if goal is None:
+                return
+            token = goal.worker_lease
+            try:
+                goal.status = "running"
+                self._prepare_goal_release(goal)
+            except Exception as e:  # noqa: BLE001 - Resume must stay possible
+                goal.status = "paused"
+                goal.last_error = f"final release could not restart: {e}"[:300]
+                self._sys_log("goal_paused", {"goal_id": goal_id, "reason": goal.last_error})
+            finally:
+                self.goals.save_owned(goal, token)
+                self.goals.release_worker_lease(goal_id, token)
+        if goal.status == "running":
+            # Release prep reopened a package instead of opening a release.
+            self._start_ready_packages(goal, background=True)
 
     def _prepare_goal_release(self, goal: Goal) -> None:
         """Create the final review session after every package has staged cleanly."""
@@ -7477,18 +7533,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             goal.phase = "semantic_review_passed"
             self.goals.save(goal)
             self._authorize_goal_release(session, linked_goal=goal)
-            # God mode can authorize and complete the release synchronously.
-            # Reflect that durable result in the leased object the caller is
-            # about to save, instead of overwriting it with awaiting_release.
-            if goal.approval_policy == ApprovalPolicy.god_mode:
-                persisted = self.goals.get(goal.goal_id)
-                if persisted is not None:
-                    goal.status = persisted.status
-                    goal.release_status = persisted.release_status
-                    goal.last_error = persisted.last_error
-                    goal.recovery_state = persisted.recovery_state
-                    goal.phase = persisted.phase
-                    goal.work_items = list(persisted.work_items)
+            self._adopt_finished_release(goal)
 
     @staticmethod
     def _assembly_runtime_interface_hint(
@@ -8112,22 +8157,29 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         """Advance only from the goal epoch that started this session."""
         if not session.goal_id:
             return
+        with self._goal_locks[session.goal_id]:
+            start = self._advance_goal(session, background)
+        if start is not None:
+            self._start_ready_packages(start, background=background)
+
+    def _advance_goal(self, session: Session, background: bool) -> Optional[Goal]:
+        """Record a finished package. Returns the goal when more work can start."""
         try:
             goal = None
-            # Parallel packages may finish in the same instant.  Wait briefly
-            # for the other completion transaction instead of dropping this
-            # package's terminal event on a busy goal lease.
-            for _ in range(100):
+            # Parallel completions queue on the goal lock. The lease can still be
+            # held by a recovery command, so wait for it: giving up here would
+            # drop a finished, paid package.
+            for _ in range(3000):
                 goal = self.goals.claim_worker_lease(
                     session.goal_id, {"running", "draining", "paused"})
                 if goal is not None:
                     break
                 current = self.goals.get(session.goal_id)
                 if current is None or current.status not in ("running", "draining", "paused"):
-                    return
+                    return None
                 time.sleep(0.02)
             if goal is None:
-                return
+                raise RuntimeError("the goal stayed locked by another worker")
             token = goal.worker_lease
             schedule_ready = False
             try:
@@ -8136,7 +8188,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                     idx is not None and 0 <= idx < len(goal.milestones)) else None
                 if (milestone is None or milestone.session_id != session.session_id
                         or session.goal_epoch != goal.epoch):
-                    return
+                    return None
                 # Fold this terminal session's spend into the goal ledger
                 # before any branch saves; idempotent per session.
                 self._count_goal_session(goal, session)
@@ -8169,7 +8221,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                                 self._start_ready_packages,
                                 goal.model_copy(deep=True), background,
                             )
-                        return
+                        return None
                     if goal.delivery_mode == "final_batch":
                         _, _, hashes = self._goal_stage_manifest(
                             session, milestone.required_files, goal.staging_root)
@@ -8306,7 +8358,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                                 {"goal_id": goal.goal_id, "reason": goal.last_error},
                             )
                         self.goals.save_owned(goal, token)
-                        return
+                        return None
                     if not remaining:
                         if goal.delivery_mode == "final_batch" and goal.status == "running":
                             self._prepare_goal_release(goal)
@@ -8476,13 +8528,14 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             if schedule_ready:
                 current = self.goals.get(goal.goal_id)
                 if current and current.status == "running" and current.epoch == session.goal_epoch:
-                    self._start_ready_packages(current, background=background)
+                    return current
         except Exception as e:  # noqa: BLE001
             self._sys_log(
                 "goal_advance_error",
                 {"goal_id": session.goal_id, "detail": str(e)},
             )
             self._recover_goal_advance_error(session, e, background)
+        return None
 
     def _recover_goal_advance_error(
         self, session: Session, error: Exception, background: bool,
@@ -9753,79 +9806,92 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         resumable transition is parked for operator attention.
         """
         try:
-            for goal in self.goals.list():
-                if goal.status == "cancelled":
-                    # Older cancellation logic made the parent terminal but
-                    # left package rows as "running", which kept the dashboard
-                    # visually alive forever. Normalize those records once.
-                    changed = False
-                    if goal.last_error != "cancelled by user":
-                        goal.last_error = "cancelled by user"
-                        changed = True
-                    for package in goal.milestones:
-                        if package.status == "running":
-                            package.status = "cancelled"
-                            changed = True
-                    if changed:
-                        self.goals.save(goal)
-                    continue
-                if goal.status not in (
-                    "planning", "running", "draining", "awaiting_release",
-                ):
-                    continue
-                if (
-                    goal.milestones
-                    and all(package.status == "done" for package in goal.milestones)
-                ):
-                    # The crash may have happened after the last package was
-                    # accepted but before (or during) final promotion. Re-enter
-                    # release preparation directly; it reuses a hash-matching
-                    # passed review and otherwise creates only the missing
-                    # review step.
-                    self._sys_log(
-                        "goal_release_transition_resumed",
-                        {"goal_id": goal.goal_id,
-                         "release_session_id": goal.release_session_id},
-                    )
-                    self._pool.submit(self._prepare_goal_release, goal)
-                    continue
-                # A terminal package turn has already spent its model calls and
-                # contains durable output/failure evidence. Resume the goal
-                # transition itself instead of throwing that work away and
-                # forcing another author attempt after every restart.
-                terminal = next(
-                    (
-                        session
-                        for package in goal.milestones
-                        if package.status == "running" and package.session_id
-                        if (session := self.manager.load(package.session_id)) is not None
-                        and session.status in self._TERMINAL
-                    ),
-                    None,
-                )
-                if terminal is not None:
-                    self._sys_log(
-                        "goal_terminal_transition_resumed",
-                        {"goal_id": goal.goal_id,
-                         "session_id": terminal.session_id},
-                    )
-                    self._pool.submit(self._maybe_advance_goal, terminal, True)
-                    continue
-                if any(
-                    self._package_ready(goal, index)
-                    for index in range(len(goal.milestones))
-                ):
-                    self._sys_log(
-                        "goal_ready_work_resumed", {"goal_id": goal.goal_id},
-                    )
-                    self._pool.submit(self._start_ready_packages, goal, True)
-                    continue
-                parked = self.goals.park_active(goal.goal_id, "interrupted by a server restart")
-                if parked is not None:
-                    self._sys_log("goal_paused",
-                                         {"goal_id": parked.goal_id, "reason": parked.last_error})
-        except Exception:  # noqa: BLE001 — a bad record must not stop the server
-            pass
+            found = self.goals.list()
+        except Exception as e:  # noqa: BLE001 — never stop the server
+            self._sys_log("goal_reconcile_error", {"detail": str(e)[:300]})
+            return
+        for goal in found:
+            try:
+                self._reconcile_goal_orphan(goal)
+            except Exception as e:  # noqa: BLE001 — one bad record, not all of them
+                self._sys_log("goal_reconcile_error",
+                              {"goal_id": goal.goal_id, "detail": str(e)[:300]})
+
+    def _reconcile_goal_orphan(self, goal: Goal) -> None:
+        if goal.status == "cancelled":
+            # Older cancellation logic made the parent terminal but
+            # left package rows as "running", which kept the dashboard
+            # visually alive forever. Normalize those records once.
+            changed = False
+            if goal.last_error != "cancelled by user":
+                goal.last_error = "cancelled by user"
+                changed = True
+            for package in goal.milestones:
+                if package.status == "running":
+                    package.status = "cancelled"
+                    changed = True
+            if changed:
+                self.goals.save(goal)
+            return
+        # The process that held this lease is gone. Left in place, it refuses
+        # every later advance, resume and recovery.
+        if self.goals.release_worker_lease(goal.goal_id, goal.worker_lease):
+            goal.worker_lease = ""
+        if goal.status not in ("planning", "running", "draining", "awaiting_release"):
+            return
+        if goal.milestones and all(package.status == "done" for package in goal.milestones):
+            release = (self.manager.load(goal.release_session_id)
+                       if goal.release_session_id else None)
+            if (goal.status == "awaiting_release" and release is not None
+                    and release.status == SessionStatus.awaiting_input):
+                return  # reviewed already; it still waits for the user's folder
+            # The crash may have happened after the last package was
+            # accepted but before (or during) final promotion. Re-enter
+            # release preparation directly; it reuses a hash-matching
+            # passed review and otherwise creates only the missing
+            # review step.
+            self._sys_log(
+                "goal_release_transition_resumed",
+                {"goal_id": goal.goal_id,
+                 "release_session_id": goal.release_session_id},
+            )
+            self._pool.submit(self._resume_release_after_restart, goal.goal_id)
+            return
+        # A terminal package turn has already spent its model calls and
+        # contains durable output/failure evidence. Resume the goal
+        # transition itself instead of throwing that work away and
+        # forcing another author attempt after every restart. Every one of
+        # them: the goal waits for each package it still counts as running.
+        ready = any(self._package_ready(goal, index) for index in range(len(goal.milestones)))
+        bound = [(package, self.manager.load(package.session_id) if package.session_id else None)
+                 for package in goal.milestones if package.status == "running"]
+        terminal = [s for _, s in bound if s is not None and s.status in self._TERMINAL]
+        # Waiting on the user: answering still advances the goal, so leave it be.
+        waiting = any(s is not None and s.status in self._PAUSED for _, s in bound)
+        if terminal or waiting:
+            for package, session in bound:
+                if session is None:  # nothing left to wait for
+                    package.status, package.session_id = "pending", None
+                    self.goals.save(goal)
+        if terminal:
+            self._sys_log(
+                "goal_terminal_transition_resumed",
+                {"goal_id": goal.goal_id,
+                 "session_ids": [session.session_id for session in terminal]},
+            )
+            for session in terminal:
+                self._pool.submit(self._maybe_advance_goal, session, True)
+            return
+        if ready:
+            self._sys_log("goal_ready_work_resumed", {"goal_id": goal.goal_id})
+            self._pool.submit(self._start_ready_packages, goal, True)
+            return
+        if waiting:
+            return
+        parked = self.goals.park_active(goal.goal_id, "interrupted by a server restart")
+        if parked is not None:
+            self._sys_log("goal_paused",
+                          {"goal_id": parked.goal_id, "reason": parked.last_error})
 
     def timeline(self, session_id: str) -> dict:
         """A readable run timeline built from the session's JSONL event log."""
@@ -10282,9 +10348,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
 
     def _pending(self, status: SessionStatus, field: str) -> list[dict]:
         pending = []
-        for meta in self.store.list_sessions():
-            if meta["status"] != status.value:
-                continue
+        for meta in self.store.list_sessions(limit=None, status=status.value):
             data = self.store.load_session(meta["session_id"])
             if not data:
                 continue

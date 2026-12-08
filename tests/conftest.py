@@ -5,9 +5,21 @@ never under a data/project dir. Point it at a fresh temp dir per test so tests
 stay isolated and never share scratch state.
 """
 
+import atexit
+import os
+import shutil
+import tempfile
+
 import pytest
 
-from gangof8 import config
+# Importing the app starts recovery and cleanup on its data folders. Set before
+# the first import, so that never runs on the developer's own sessions.
+_ROOT = tempfile.mkdtemp(prefix="gangof8-tests-")
+atexit.register(shutil.rmtree, _ROOT, ignore_errors=True)
+for _name in ("DATA", "SANDBOX", "GOAL_WORKSPACE_ROOT"):
+    os.environ[f"GANGOF8_{_name}"] = os.path.join(_ROOT, _name.lower())
+
+from gangof8 import config  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

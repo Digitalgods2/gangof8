@@ -8,10 +8,11 @@
 cd "$(dirname "${BASH_SOURCE[0]}")"
 ROOT="$(pwd)"
 
-# Stop whatever is already listening on the dashboard port before launching.
-PIDS=$(lsof -ti tcp:8790 -sTCP:LISTEN 2>/dev/null)
-if [ -n "$PIDS" ]; then
-    kill -9 $PIDS 2>/dev/null
+# Already running? Open the existing dashboard. Stopping it here would interrupt
+# whatever it is working on.
+if lsof -ti tcp:8790 -sTCP:LISTEN >/dev/null 2>&1; then
+    open "http://127.0.0.1:8790/"
+    exit 0
 fi
 
 PY="$ROOT/.venv/bin/python"

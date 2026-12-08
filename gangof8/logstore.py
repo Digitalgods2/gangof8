@@ -25,6 +25,7 @@ class LogStore:
         self._feed_cond = threading.Condition()
         self._feed: list[dict] = []
         self._feed_seq = 0
+        self._finished: dict[str, dict] = {}  # list_sessions entries that are final
         self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
@@ -56,6 +57,7 @@ class LogStore:
         session.updated_at = utcnow()
         with self._conn() as conn:
             if session.worker_lease:
+                conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT json FROM sessions WHERE session_id = ?", (session.session_id,)
                 ).fetchone()
@@ -83,6 +85,7 @@ class LogStore:
     def claim_worker_lease(self, session_id: str) -> Optional[str]:
         """Atomically claim a live session for one background worker."""
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT status, created_at, json FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
@@ -121,6 +124,7 @@ class LogStore:
         if not token:
             return True
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT json FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
             if row is None:
                 return False
@@ -141,6 +145,7 @@ class LogStore:
     def revoke_worker_lease(self, session_id: str) -> bool:
         """Invalidate a worker during restart/cancellation reconciliation."""
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT json FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
             if row is None:
                 return False
@@ -163,21 +168,30 @@ class LogStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def list_sessions(self, limit: Optional[int] = 100) -> list[dict]:
+    def list_sessions(
+        self, limit: Optional[int] = 100, status: Optional[str] = None,
+    ) -> list[dict]:
         with self._conn() as conn:
-            if limit is None:
-                rows = conn.execute(
-                    "SELECT session_id, status, created_at, updated_at, json "
-                    "FROM sessions ORDER BY created_at DESC"
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT session_id, status, created_at, updated_at, json "
-                    "FROM sessions ORDER BY created_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT session_id, status, created_at, updated_at FROM sessions "
+                "WHERE ? IS NULL OR status = ? ORDER BY created_at DESC LIMIT ?",
+                (status, status, -1 if limit is None else limit),
+            ).fetchall()
+            # The dashboard asks every few seconds, and a finished session no
+            # longer changes: read and parse its full record only once.
+            finished = {r[0]: seen for r in rows
+                        if (seen := self._finished.get(r[0])) and seen["updated_at"] == r[3]}
+            rows = [
+                (*r, "" if r[0] in finished else (conn.execute(
+                    "SELECT json FROM sessions WHERE session_id = ?", (r[0],),
+                ).fetchone() or ("",))[0])
+                for r in rows
+            ]
         out = []
         for r in rows:
+            if r[0] in finished:
+                out.append(dict(finished[r[0]]))
+                continue
             task_text, pending_approvals, pending_inputs = "", 0, 0
             goal_id, package_id, package_owner = None, "", ""
             goal_epoch, goal_milestone, goal_release = None, None, False
@@ -288,6 +302,8 @@ class LogStore:
                     "repair_history": repair_history,
                 }
             )
+            if r[1] in ("done", "failed", "cancelled"):
+                self._finished[r[0]] = dict(out[-1])
         return out
 
     def session_log_path(self, session_id: str) -> Path:
@@ -299,6 +315,7 @@ class LogStore:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             deleted = cur.rowcount > 0
+        self._finished.pop(session_id, None)
         try:
             self.session_log_path(session_id).unlink(missing_ok=True)
         except OSError:

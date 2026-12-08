@@ -15,10 +15,12 @@ port_pids() {
     fi
 }
 
-# Stop whatever is already listening on the dashboard port before launching.
-PIDS="$(port_pids)"
-if [ -n "$PIDS" ]; then
-    kill -9 $PIDS 2>/dev/null
+# Already running? Open the existing dashboard. Stopping it here would interrupt
+# whatever it is working on.
+if [ -n "$(port_pids)" ]; then
+    echo "Gang of 8 is already running: http://127.0.0.1:8790/"
+    command -v xdg-open >/dev/null 2>&1 && xdg-open "http://127.0.0.1:8790/" >/dev/null 2>&1
+    exit 0
 fi
 
 PY="$ROOT/.venv/bin/python"

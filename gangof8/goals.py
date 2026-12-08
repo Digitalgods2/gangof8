@@ -154,12 +154,15 @@ class GoalStore:
     def save(self, goal: Goal) -> Goal:
         goal.updated_at = utcnow()
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT json FROM goals WHERE goal_id = ?", (goal.goal_id,)
             ).fetchone()
-            self._merge_call_ledger(
-                self._decode(row[0]) if row else None, goal
-            )
+            stored = self._decode(row[0]) if row else None
+            if stored is not None and stored.epoch > goal.epoch:
+                # Loaded before a cancel or restart: writing it would undo that.
+                return stored
+            self._merge_call_ledger(stored, goal)
             self._write(conn, goal)
         return goal
 
@@ -169,6 +172,7 @@ class GoalStore:
             return False
         goal.updated_at = utcnow()
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT json FROM goals WHERE goal_id = ?", (goal.goal_id,)).fetchone()
             stored = self._decode(row[0]) if row else None
             if stored is None or stored.worker_lease != token:
@@ -238,6 +242,7 @@ class GoalStore:
         if not token:
             return False
         with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT json FROM goals WHERE goal_id = ?", (goal_id,)).fetchone()
             goal = self._decode(row[0]) if row else None
             if goal is None or goal.worker_lease != token:

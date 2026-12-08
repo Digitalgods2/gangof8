@@ -11,12 +11,15 @@ No secrets are ever persisted here. The agent CLIs manage their own auth.
 from __future__ import annotations
 
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from . import config
+from .models import Budgets, Risk, Role
 
 SETTINGS_SCHEMA_VERSION = 2
 SETTINGS_PROFILE_VERSION = 1
@@ -86,7 +89,8 @@ class Settings(BaseModel):
     # seat is disabled, task submission is rejected until one is enabled.
     cli_enabled: dict[str, bool] = {}
     # Automatic rounds between "continue another n rounds?" consent checks.
-    rounds_per_consent: int = Field(default_factory=lambda: config.ROUNDS_PER_CONSENT)
+    rounds_per_consent: int = Field(
+        default_factory=lambda: config.ROUNDS_PER_CONSENT, ge=1)
     # The codifier may offer a validated merge after best-of-N selection. The
     # voted winner remains the default until the human explicitly chooses it.
     integration_review_enabled: bool = True
@@ -104,6 +108,33 @@ class Settings(BaseModel):
     default_execution_profile: Literal[
         "auto", "focused", "council", "best_of_n", "build_team"
     ] = "auto"
+
+    # Applying settings fails on these. Checking them here refuses a bad value
+    # before it is stored, where it would stop every later start of the app.
+    @field_validator("backend")
+    @classmethod
+    def _known_backend(cls, value: str) -> str:
+        if value not in config.ROLE_AGENTS_BY_BACKEND:
+            raise ValueError(f"unknown backend '{value}' (mock | cli)")
+        return value
+
+    @field_validator("role_agents")
+    @classmethod
+    def _known_roles(cls, value: dict[str, str]) -> dict[str, str]:
+        for role in value:
+            Role(role)
+        return value
+
+    @field_validator("risk_boundary")
+    @classmethod
+    def _known_risk(cls, value: str) -> str:
+        return Risk(value).value
+
+    @field_validator("budgets")
+    @classmethod
+    def _valid_budgets(cls, value: dict[str, dict]) -> dict[str, dict]:
+        return {name: Budgets.model_validate(limits).model_dump(include=set(limits))
+                for name, limits in value.items()}
 
 
 # Portable profiles use an explicit allowlist.  Do not replace this with a
@@ -255,9 +286,16 @@ def load_settings(
         if key not in merged:
             continue
         if isinstance(merged[key], dict) and isinstance(value, dict):
-            merged[key].update(value)
-        else:
-            merged[key] = value
+            value = {**merged[key], **value}
+        try:
+            Settings.model_validate({**merged, key: value})
+        except ValidationError as e:
+            # One bad value must not stop the app, or reset the other settings.
+            logging.getLogger(__name__).warning(
+                "settings.json: '%s' is not valid and was ignored: %s",
+                key, e.errors()[0]["msg"])
+            continue
+        merged[key] = value
     return Settings.model_validate(merged)
 
 
@@ -266,7 +304,11 @@ def save_settings(settings: Settings, data_dir: Optional[Path] = None) -> None:
     the Settings model, so nothing secret is written."""
     path = _settings_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    # Replaced in one step: a half-written file would read as "all defaults",
+    # which switches seats the user turned off back on.
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
+    os.replace(temp, path)
 
 
 def budgets_overrides(settings: Settings) -> dict:

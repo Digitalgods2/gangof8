@@ -949,6 +949,15 @@ def promote_diff(session: Session, data_dir: Path, raw_name: str) -> str:
     return (diff or "(no textual difference)")[: config.PROMOTE_DIFF_MAX_CHARS]
 
 
+def promote_state(session: Session, data_dir: Path, raw_name: str) -> str:
+    """Hashes of both sides of a promote: "<council file>:<file it replaces>"."""
+    sides = (_promote_source(session, data_dir, raw_name),
+             _promote_dest(session, data_dir, raw_name))
+    return ":".join(
+        hashlib.sha256(path.read_bytes()).hexdigest() if path and path.is_file() else "-"
+        for path in sides)
+
+
 def _promote(session: Session, action: ProposedAction, data_dir: Path) -> str:
     """Copy a council file (workspace, else sandbox) INTO the external established
     folder. The ONLY skill that writes real, user-owned code — approval-gated."""
@@ -959,8 +968,18 @@ def _promote(session: Session, action: ProposedAction, data_dir: Path) -> str:
     if src.stat().st_size == 0:
         raise ExecutionError(f"refusing to promote empty artifact: {raw_name!r}")
     dst = _promote_dest(session, data_dir, raw_name)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(src.read_bytes())
+    temp = dst.with_name(f".{dst.name}.{action.action_id}.tmp")
+    try:
+        # Replaced in one step, so a full disk or a crash cannot leave half a
+        # file where the user's own used to be.
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, temp)
+        if dst.exists():
+            shutil.copymode(dst, temp)
+        os.replace(temp, dst)
+    except OSError as e:
+        temp.unlink(missing_ok=True)
+        raise ExecutionError(f"could not deliver {raw_name!r}, nothing was changed: {e}") from e
     return str(dst)
 
 

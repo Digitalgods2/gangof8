@@ -8154,6 +8154,12 @@ def _execute_actions(
     for action in ordered_actions:
         if action.kind == "promote" and not promotes:
             continue
+        if action.status == "awaiting_approval":
+            approval = next(
+                (a for a in session.approvals if a.approval_id == action.approval_id), None)
+            if (approval is not None and approval.status == "approved"
+                    and governance.approval_is_stale(session, action, approval)):
+                action.status = "proposed"
         if action.status == "proposed":
             # Permission kernel: skill metadata drives the decision. It may
             # deny the action (unknown skill / role not allowed → status set

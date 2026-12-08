@@ -153,6 +153,60 @@ than the governance boundary allows, none of them needing an approval.
   - Resolution: only the user's own words are sent, and a task with an attachment is
     searched only when it asks for research.
 
+- **GO8-056 - A restart can strand a build**
+  - Status: fixed on 2026-12-08.
+  - Only the first interrupted package was processed, so a build with two stayed
+    `draining`, which neither Resume nor Recover accepts. A lease left by the stopped
+    process blocked both too, and a final review redone at startup was never saved.
+  - Resolution: every interrupted package is processed, the old lease is dropped, and
+    the review's result is saved. One unreadable build no longer stops the others from
+    recovering, and work that only waits for the user is left as it was.
+
+- **GO8-057 - Packages that finish together overwrite each other**
+  - Status: fixed on 2026-12-08.
+  - A completion gave up after two seconds behind another one, losing a paid package.
+    Starting and finishing packages saved whole copies of the build over each other,
+    a late save could undo a cancel, and two workers could claim the same session.
+  - Resolution: one writer at a time per build, and every check-then-write on a lease
+    or an epoch is one database transaction.
+
+- **GO8-058 - Stopping a model stops the server on macOS and Linux**
+  - Status: fixed on 2026-12-08.
+  - The whole process group was killed, and the server belongs to it.
+  - Resolution: only the processes the call itself started are killed.
+
+- **GO8-059 - A bad setting stops the app from starting**
+  - Status: fixed on 2026-12-08.
+  - Settings were saved first and checked when applied.
+  - Resolution: they are checked first and written in one step. A bad value already in
+    `settings.json` is ignored with a warning; the other settings stay.
+
+- **GO8-060 - An approved file can overwrite a newer one**
+  - Status: fixed on 2026-12-08.
+  - A single-file delivery never checked that the file was still the one in the
+    approved diff, and wrote in place, so a failure left half a file.
+  - Resolution: a changed file is asked about again, with the new diff, also after
+    "approve all". The file is replaced in one step.
+
+- **GO8-061 - A waiting approval disappears behind 100 newer sessions**
+  - Status: fixed on 2026-12-08.
+  - Approvals and questions were looked for in the dashboard's first 100 sessions
+    only. Separately, every refresh parsed every stored session again.
+  - Resolution: they are found at any age, and a finished session is parsed once.
+
+- **GO8-062 - Launching or stopping can kill the wrong thing**
+  - Status: fixed on 2026-12-08.
+  - The three windowless launchers killed whatever used port 8790, including a Gang of
+    8 in the middle of a run. The stop scripts killed any program on that port, and
+    left running models working.
+  - Resolution: launching opens the running dashboard. Stopping stops only Gang of 8,
+    together with the models it started.
+
+- **GO8-063 - The test suite works on the developer's own data**
+  - Status: fixed on 2026-12-08.
+  - Importing the app starts recovery and cleanup, on the real `data/` folder.
+  - Resolution: the tests point every data folder at a temporary one first.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)
