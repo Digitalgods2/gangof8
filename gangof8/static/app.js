@@ -23,6 +23,18 @@ function shortDuration(ms) {
   return remainder ? `${minutes}m ${remainder}s` : `${minutes}m`;
 }
 
+function shortCount(value) {
+  const n = Number(value) || 0;
+  if (n < 1000) return String(n);
+  const [scaled, unit] = n < 999500 ? [n / 1000, "k"] : [n / 1e6, "M"];
+  return `${scaled < 10 ? scaled.toFixed(1) : Math.round(scaled)}${unit}`;
+}
+
+function shortMoney(usd) {
+  const n = Number(usd) || 0;
+  return n > 0 && n < 0.01 ? "under $0.01" : `$${n.toFixed(2)}`;
+}
+
 function toggleSection(key) {
   openSections[key] = !openSections[key];
   const el = document.querySelector(`.collapse[data-sec="${key}"]`);
@@ -375,7 +387,56 @@ let enhanceOriginal = null;  // the pre-enhance text; non-null ⇒ button is in 
 function resetEnhance() {
   enhanceOriginal = null;
   const btn = document.getElementById("enhanceBtn");
-  if (btn) { btn.textContent = "✨ Enhance"; btn.disabled = false; btn.classList.remove("undo"); }
+  if (btn) { btn.textContent = enhanceLabel(); btn.disabled = false; btn.classList.remove("undo"); }
+}
+
+// ---- spending: every call is shown, including the ones made outside a run ----
+let _usageOverview = null;
+
+function enhanceLabel() {
+  const seat = _usageOverview?.enhance_seat;
+  return seat ? `✨ Enhance · 1 ${seat} call` : "✨ Enhance";
+}
+
+function usageText(u) {
+  const tokens = u.input_tokens + u.output_tokens;
+  const bits = [`${u.calls} model call${u.calls === 1 ? "" : "s"}${u.failed ? ` (${u.failed} failed)` : ""}`];
+  if (tokens) bits.push(`${u.estimated ? "about " : ""}${shortCount(tokens)} tokens`);
+  if (u.billed_usd) bits.push(`${shortMoney(u.billed_usd)} billed`);
+  if (u.list_price_usd) bits.push(`${shortMoney(u.list_price_usd)} at API prices, unless your subscription covers it`);
+  if (u.calls_without_cost) {
+    bits.push(u.calls_without_cost === u.calls ? "cost not reported"
+      : `cost not reported for ${u.calls_without_cost}`);
+  }
+  return bits.join(" · ");
+}
+
+function usageSeatRows(u) {
+  return `<div class="usage-seats">${u.seats.map(item =>
+    `<div><b>${esc(item.seat)}${item.kind ? ` · ${esc(item.kind)}` : ""}</b> ${esc(usageText(item))}</div>`
+  ).join("")}</div>`;
+}
+
+function renderRoutingNote() {
+  const note = document.getElementById("routingNote");
+  if (!note) return;
+  const model = _usageOverview?.routing_model;
+  note.hidden = !model || document.getElementById("executionProfile")?.value !== "auto";
+  note.textContent = note.hidden ? ""
+    : `Auto first sends your request text (not attachments) to ${model} through OpenRouter to choose a route. You can turn this off in Settings.`;
+}
+
+async function refreshUsage() {
+  _usageOverview = await api("/usage");
+  const {today, last_30_days: month} = _usageOverview;
+  document.getElementById("usageBox").hidden = !month.calls;
+  document.getElementById("usageLine").textContent =
+    today.calls ? `Today: ${usageText(today)}` : "Today: no model calls";
+  document.getElementById("usageSeats").innerHTML =
+    `${usageSeatRows(today)}<div class="usage-month">Last 30 days: ${esc(usageText(month))}</div>`;
+  const btn = document.getElementById("enhanceBtn");
+  if (btn && !btn.disabled && enhanceOriginal === null) btn.textContent = enhanceLabel();
+  renderRoutingNote();
 }
 
 async function enhancePrompt() {
@@ -391,7 +452,7 @@ async function enhancePrompt() {
   const text = (ta.value || "").trim();
   if (!text) { note.style.color = ""; note.textContent = "type a prompt first, then Enhance"; return; }
   btn.disabled = true; btn.textContent = "✨ Enhancing…";
-  note.style.color = ""; note.textContent = "enhancing your prompt with the strong codifier model…";
+  note.style.color = ""; note.textContent = `asking ${_usageOverview?.enhance_seat || "a model"} to rewrite your prompt…`;
   try {
     const r = await fetch("/enhance", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
@@ -400,7 +461,14 @@ async function enhancePrompt() {
     enhanceOriginal = text;                 // remember for undo
     ta.value = d.enhanced; autoGrow(ta); ta.focus();
     btn.textContent = "↶ Undo"; btn.classList.add("undo"); btn.disabled = false;
-    note.textContent = "enhanced — review it, edit if you like, or Undo to restore your original";
+    const used = d.usage || {};
+    note.textContent = `enhanced by ${d.agent}${d.model ? ` (${d.model})` : ""} · ` + usageText({
+      calls: 1, failed: 0, estimated: used.estimated,
+      input_tokens: used.input_tokens || 0, output_tokens: used.output_tokens || 0,
+      billed_usd: used.billed ? used.cost_usd : 0, list_price_usd: used.billed ? 0 : used.cost_usd,
+      calls_without_cost: used.cost_usd == null ? 1 : 0,
+    }) + ". Edit it if you like, or Undo to restore your original.";
+    refreshUsage().catch(() => {});
   } catch (e) {
     resetEnhance();
     note.style.color = "var(--deny, #e66)"; note.textContent = "enhance failed: " + (e.message || e);
@@ -429,6 +497,7 @@ function bindComposerControls() {
     advOpts.forEach(o => { o.hidden = !on; o.disabled = !on; });
     if (!on && profile && advOpts.some(o => o.value === profile.value)) {
       profile.value = "auto";   // never leave a hidden route selected
+      renderRoutingNote();
     }
   };
   if (advBox) {
@@ -447,6 +516,7 @@ function bindComposerControls() {
     } catch (e) { /* private mode / older browser */ }
     profile.addEventListener("change", () => {
       try { localStorage.setItem(PROFILE_KEY, profile.value); } catch (e) { /* ignore */ }
+      renderRoutingNote();
     });
   }
   applyAdvanced();
@@ -794,11 +864,11 @@ function _routeReview(preview, selectedProfile) {
           ? `<button class="ghost route-use" type="button" onclick="useRecommendedProfile('${escAttr(recommended)}')">Use recommendation</button>` : ""}
       </div>
       <div class="route-reason">${esc(reason)}</div>
-      ${jev ? `<div class="sub">JEV intake: ${esc(jev.model || "decision model")} · ${jev.cached ? "cached · " : ""}${jev.applied ? "applied" : "shadow only"} · ${esc(String(jev.duration_ms || 0))} ms</div>` : ""}
+      ${jev ? `<div class="sub">JEV intake: ${esc(jev.model || "decision model")} · ${jev.cached ? "cached · " : ""}${jev.applied ? "applied" : "shadow only"} · ${esc(String(jev.duration_ms || 0))} ms · ${shortCount((jev.input_tokens || 0) + (jev.output_tokens || 0))} tokens${jev.cost_usd != null ? ` · ${shortMoney(jev.cost_usd)}` : ""}</div>` : ""}
       ${(packages.length || calls || gates.length) ? `<div class="preflight-facts">
         ${packages.length ? `<div><b>${packages.length}</b><span>planned packages</span></div>` : ""}
         ${calls ? `<div><b>${esc(String(calls.expected))}</b><span>expected calls</span></div>
-          <div><b>${esc(String(calls.ceiling))}</b><span>hard call ceiling</span></div>` : ""}
+          <div><b>${esc(String(calls.ceiling))}</b><span>call limit (not a money limit)</span></div>` : ""}
         ${gates.length ? `<div><b>${gates.length}</b><span>enforced gates</span></div>` : ""}
       </div>` : ""}
       ${packages.length ? `<details><summary>Inspect package graph and gates</summary>
@@ -1842,6 +1912,7 @@ async function pollLoop() {
   } else {
     const sessions = await refresh().catch(() => []);
     refreshSeatHealth().catch(() => {});
+    refreshUsage().catch(() => {});
     // A submit/cancel/resolve may start a newer poll while this one awaits the
     // API. Only that newest poll is allowed to own the next timer.
     if (pollGeneration !== _pollGeneration) return;
@@ -2793,6 +2864,10 @@ function renderDetail(s) {
           <div>
             <div class="what">${packageMode ? "Building package" : esc(s.status)}<span class="ell"></span></div>
             <div class="meta">${liveGoal ? esc(liveGoal) : `round ${s.current_round ?? 0}`}${waitRole ? ` · ${esc(waitRole)} · ${esc(waitAgent)}` : ""}${_liveTalent ? ` · 🤝 ${esc(_liveTalent)}` : ""} · <span id="elapsed">0:00</span></div>
+            ${activeCalls.length > 1 ? `<div class="seat-spend" aria-label="Models working now">
+              <span class="spend-total">${activeCalls.length} models working now</span>
+              ${activeCalls.map(call => `<span class="spend-chip"><b>${esc(call.agent)}</b> ${esc(String(call.role || "").replaceAll("_", " "))}${call.progress_chars ? ` · ${shortCount(call.progress_chars)} chars` : ""}</span>`).join("")}
+            </div>` : ""}
             ${activeCall && activeCall.tail ? `<div class="tail" title="what the model is writing right now"><code>${esc(activeCall.tail)}</code></div>` : ""}
           </div>
         </div>
@@ -2806,9 +2881,12 @@ function renderDetail(s) {
           </div>`).join("")}</div>` : ""}
       </div>` : ""}
 
-    ${sessionGoal ? `<div class="card spend-card">
-      <h3>Model spend · whole build <span class="sub">· every seat this goal has paid for, not just this package</span></h3>
-      ${seatSpendRow(sessionGoal)}
+    ${sessionGoal || s.usage?.calls ? `<div class="card spend-card">
+      <h3>Model spend · ${sessionGoal
+        ? `whole build <span class="sub">· every seat this goal has paid for, not just this package</span>`
+        : "this run"}</h3>
+      ${sessionGoal ? seatSpendRow(sessionGoal) : ""}
+      ${s.usage?.calls ? `<div>${esc(usageText(s.usage))}</div>${usageSeatRows(s.usage)}` : ""}
     </div>` : ""}
 
     ${steeringCard(s, working)}

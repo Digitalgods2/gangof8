@@ -335,6 +335,7 @@ def get_session(session_id: str) -> dict:
     service.annotate_council_models(data)  # label each member with the model it runs
     data["council_health"] = reporting.council_health(data.get("unresolved", []))
     data["run_summary"] = reporting.run_summary(data)
+    data["usage"] = service.run_usage(data)
     return data
 
 
@@ -511,6 +512,12 @@ async def events_stream(request: Request, since: int = 0):
 
 class EnhanceIn(BaseModel):
     text: str = ""
+
+
+@app.get("/usage")
+def usage_overview() -> dict:
+    """Model calls, tokens and reported cost: today and the last 30 days."""
+    return service.usage_overview()
 
 
 @app.post("/enhance")

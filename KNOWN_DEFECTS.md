@@ -132,6 +132,27 @@ than the governance boundary allows, none of them needing an approval.
     whole sentence as its name, so the build could not succeed.
   - Resolution: only a quoted or title-case name may contain spaces.
 
+- **GO8-053 - Some model calls are invisible**
+  - Status: fixed on 2026-12-08.
+  - Enhance called a model without naming it or leaving a visible record. Auto
+    routing sent the request text to JEV without saying so in the composer. Ordinary
+    runs had no spending card, and a council run named one active model at a time.
+  - Resolution: every call goes into `data/usage.db` and is shown. Enhance names its
+    model before the click, and Auto says what it sends and where.
+
+- **GO8-054 - Reported usage is thrown away**
+  - Status: fixed on 2026-12-08.
+  - Claude, Codex and Gemini usage was replaced by answer length / 4, which left out
+    the prompt.
+  - Resolution: the provider's figures are kept, for failed calls too. A cost is
+    shown only when the provider gave one.
+
+- **GO8-055 - The automatic web search sends attachment text**
+  - Status: fixed on 2026-12-08.
+  - The query was the whole task, attached documents included.
+  - Resolution: only the user's own words are sent, and a task with an attachment is
+    searched only when it asks for research.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)

@@ -39,6 +39,7 @@ from .. import cancellation, config
 from ..cancellation import SessionCancelled
 from ..models import Role
 from ..registry import AdapterResult, AgentCallStopped, AgentError
+from ..usage import Usage
 
 
 # ``--tools ""`` removes only Claude Code's built-in tools. Without safe mode the
@@ -147,6 +148,51 @@ def _err_tail(text: str, limit: int = 300) -> str:
 # shared across the panel fan-out, so the per-call directory cannot live on
 # self — see CliAdapter.call.
 _CALL_DIR = threading.local()
+# What the CLI said this thread's call used, kept even when the call then fails.
+_REPORTED = threading.local()
+
+
+def _claude_usage(data: dict) -> Optional[Usage]:
+    """The CLI prices every call at the API list price, subscription or not."""
+    used = data.get("usage")
+    if not isinstance(used, dict):
+        return None
+    return Usage(
+        input_tokens=sum(int(used.get(key) or 0) for key in (
+            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+        output_tokens=int(used.get("output_tokens") or 0),
+        cost_usd=data.get("total_cost_usd"))
+
+
+def gemini_usage(resp) -> Optional[Usage]:
+    """The API key is charged per call, but the reply does not say how much."""
+    counts = getattr(resp, "usage_metadata", None)
+    if counts is None:
+        return None
+    return Usage(
+        input_tokens=int(getattr(counts, "prompt_token_count", 0) or 0),
+        output_tokens=(int(getattr(counts, "candidates_token_count", 0) or 0)
+                       + int(getattr(counts, "thoughts_token_count", 0) or 0)),
+        billed=True)
+
+
+def _codex_events(out: str) -> tuple[Optional[Usage], str]:
+    """(usage, failure message) from ``codex exec --json``."""
+    used, failure = None, ""
+    for line in out.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "turn.completed":
+            counts = event.get("usage") or {}
+            used = Usage(input_tokens=int(counts.get("input_tokens") or 0),
+                         output_tokens=int(counts.get("output_tokens") or 0))
+        elif event.get("type") == "turn.failed":
+            failure = str((event.get("error") or {}).get("message") or "")
+    return used, failure
 
 
 def _neutral_root() -> Path:
@@ -444,6 +490,15 @@ class CliAdapter:
 
     def _dispatch(self, role: Role, prompt: str, timeout_s: int,
                   images: list[dict] | None = None) -> AdapterResult:
+        _REPORTED.usage = None
+        try:
+            return self._dispatch_reported(role, prompt, timeout_s, images)
+        except AgentError as e:
+            e.usage = _REPORTED.usage
+            raise
+
+    def _dispatch_reported(self, role: Role, prompt: str, timeout_s: int,
+                           images: list[dict] | None = None) -> AdapterResult:
         t0 = time.monotonic()
         model = self.model  # the pinned model; branches refine it when they know more
         if self.agent == "claude":
@@ -462,7 +517,7 @@ class CliAdapter:
         content = content.strip()
         if not content:
             raise AgentError(f"{self.agent} CLI returned empty output")
-        return AdapterResult(content=content, model=model,
+        return AdapterResult(content=content, model=model, usage=_REPORTED.usage,
                              duration_ms=int((time.monotonic() - t0) * 1000))
 
     def _exec_raw(self, cmd: list[str], prompt: str, timeout_s: int) -> tuple[str, str, int]:
@@ -545,6 +600,7 @@ class CliAdapter:
                 raise AgentError(
                     f"claude CLI exited {rc}: {_err_tail(err.strip() or out.strip())}") from e
             raise AgentError(f"claude CLI returned non-JSON: {out[:200]!r}") from e
+        _REPORTED.usage = _claude_usage(data)
         if data.get("is_error"):
             raise AgentError(f"claude CLI error: {data.get('result') or data.get('subtype')}")
         result = data.get("result") or ""
@@ -587,6 +643,7 @@ class CliAdapter:
             except json.JSONDecodeError:
                 continue
             if ev.get("type") == "result":
+                _REPORTED.usage = _claude_usage(ev)
                 if ev.get("is_error"):
                     raise AgentError(f"claude vision error: {ev.get('result') or ev.get('subtype')}")
                 result = ev.get("result") or result
@@ -658,6 +715,13 @@ class CliAdapter:
             step = event.get("step_update") or {}
             if step.get("step_type") == "tool" and step.get("state") == "DONE":
                 ran.add(str(step.get("tool_name") or "unknown"))
+        counts = result.get("usage")
+        if isinstance(counts, dict):
+            output = int(counts.get("output_tokens") or 0) + int(counts.get("thinking_tokens") or 0)
+            _REPORTED.usage = Usage(
+                input_tokens=max(int(counts.get("input_tokens") or 0),
+                                 int(counts.get("total_tokens") or 0) - output),
+                output_tokens=output)
         if ran:
             raise AgentError(
                 f"agy ran native tools ({', '.join(sorted(ran))}) despite the "
@@ -725,6 +789,7 @@ class CliAdapter:
             raise SessionCancelled()
         if sid and call_id and cancellation.is_call_requested(sid, call_id):
             raise AgentCallStopped("gemini SDK call stopped by operator")
+        _REPORTED.usage = gemini_usage(resp)
         return resp.text or ""
 
     def _run_codex(self, role: Role, prompt: str, timeout_s: int,
@@ -742,7 +807,9 @@ class CliAdapter:
                 self._cwd_override
                 and role in {Role.code_generator, Role.implementer}
             )
-            cmd = ["codex", "exec", "--color", "never", "--skip-git-repo-check",
+            # --json: stdout carries the token counts, and the failure message
+            # without the retry noise around it.
+            cmd = ["codex", "exec", "--json", "--color", "never", "--skip-git-repo-check",
                    "--sandbox", "workspace-write" if writable else "read-only",
                    "--output-last-message", outfile,
                    *_CODEX_ISOLATION, *_codex_kept_settings()]
@@ -754,7 +821,11 @@ class CliAdapter:
                 if Path(img["path"]).is_file():
                     cmd.append(f"--image={img['path']}")
             cmd.append("-")  # read the prompt from stdin
-            self._exec(cmd, prompt, timeout_s)
+            out, err, rc = self._exec_raw(cmd, prompt, timeout_s)
+            _REPORTED.usage, failure = _codex_events(out)
+            if rc != 0:
+                detail = failure or err.strip() or out.strip()
+                raise AgentError(f"codex CLI exited {rc}: {_err_tail(detail)}")
             return Path(outfile).read_text(encoding="utf-8", errors="replace")
         finally:
             try:

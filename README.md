@@ -121,6 +121,21 @@ A run counts as `succeeded` only when its result is complete. Tests that ran and
 still fail stop delivery (`failed_verification`), a leftover fragment is
 `partial`, and a run where no model answered is `failed`.
 
+### What a run costs
+
+Every model call is recorded in `data/usage.db` with the tokens and cost the
+provider reported: runs, builds, Enhance, Auto routing and web search, failed calls
+included. The composer shows today's total, each run shows its own, and
+`GET /usage` returns both. No prompt text is stored there, and the totals stay when
+you delete a session.
+
+- OpenRouter reports the amount billed.
+- The Claude CLI reports the API list price, even when a subscription covers it.
+- Codex, Antigravity and the Gemini API key report tokens but no price.
+
+Run limits count model calls, not money. The time limit is checked between rounds,
+so it does not stop a run that finishes in one round.
+
 ### Long attachments
 
 Models are given the first 20,000 characters of an attached text file. The rest

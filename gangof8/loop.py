@@ -2348,13 +2348,19 @@ def _web_overview(session: Session, data_dir: Path) -> str:
     # skip the slow web call; the lead can still request web_search if it needs it.
     if cls.task_type == TaskType.code:
         return ""
-    from . import web
+    # An attached document is the source. A paid search is added only when the
+    # task asks for one, and the document's own text is never the query.
+    if session.attachments and not _requires_retrieved_research(session):
+        return ""
+    query = (session.task.text or "").split(_ATTACHMENTS_MARKER, 1)[0]
+    from . import usage, web
     result = ""
     lookup_error: Optional[Exception] = None
     attempts = 1 + config.WEB_SEARCH_TRANSPORT_RETRIES
     for attempt in range(attempts):
         try:
-            result = web.web_search(session.task.text, data_dir=data_dir)
+            with usage.for_run(session.session_id):
+                result = web.web_search(query, data_dir=data_dir)
             lookup_error = None
             break
         except Exception as e:  # noqa: BLE001 — classified below
@@ -2369,7 +2375,7 @@ def _web_overview(session: Session, data_dir: Path) -> str:
     primary_error = str(lookup_error) if lookup_error is not None else ""
     if lookup_error is not None:
         try:
-            result = web.public_web_search(session.task.text)
+            result = web.public_web_search(query)
             lookup_error = None
             if "public_web_search" not in session.tools_called:
                 session.tools_called.append("public_web_search")
@@ -2422,7 +2428,7 @@ def _web_overview(session: Session, data_dir: Path) -> str:
         })
         return ""
     session.research_provenance.append({
-        "mode": "retrieved", "query": session.task.text[:500],
+        "mode": "retrieved", "query": query[:500],
         "sources": urls[:40], "evidence": result[:config.WEB_SEARCH_MAX_CHARS],
         "recorded_at": utcnow(),
     })

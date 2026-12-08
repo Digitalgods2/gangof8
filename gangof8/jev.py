@@ -24,6 +24,7 @@ class JevResult(BaseModel):
     answers: dict[str, dict]
     input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: Optional[float] = None
     duration_ms: int = 0
 
 
@@ -120,5 +121,6 @@ class JevDecisionClient:
                 or usage.get("completion_tokens")
                 or 0
             ),
+            cost_usd=usage.get("cost"),
             duration_ms=int((time.monotonic() - started) * 1000),
         )

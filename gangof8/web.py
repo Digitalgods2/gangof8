@@ -139,6 +139,8 @@ def web_search(query: str, data_dir: Optional[Path] = None) -> str:
     """Answer a query with live web grounding (Gemini + Google Search), returning
     a synthesized answer plus its source URLs. The key resolves from the env OR
     the Settings-stored secrets — an env var must not be the only way in."""
+    from . import usage
+    from .adapters.cli import gemini_usage
     from .secrets import SecretStore
 
     # Tests, embedders, and alternate installations may inject a data directory.
@@ -159,7 +161,11 @@ def web_search(query: str, data_dir: Optional[Path] = None) -> str:
         resp = client.models.generate_content(
             model=config.WEB_SEARCH_MODEL, contents=query, config=cfg)
     except Exception as e:  # noqa: BLE001
+        usage.record(data_dir or config.DATA_DIR, seat="gemini", purpose=usage.WEB_SEARCH,
+                     model=config.WEB_SEARCH_MODEL, ok=False)
         raise WebError(f"web search failed: {e}") from e
+    usage.record(data_dir or config.DATA_DIR, seat="gemini", purpose=usage.WEB_SEARCH,
+                 model=config.WEB_SEARCH_MODEL, usage=gemini_usage(resp))
 
     answer = (resp.text or "").strip()
     sources: list[str] = []

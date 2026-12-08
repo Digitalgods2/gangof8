@@ -1585,7 +1585,7 @@ def _git_snapshot(session: Session, action: ProposedAction, data_dir: Path) -> s
 
 def _web_search(session: Session, action: ProposedAction, data_dir: Path) -> str:
     """Answer a query with live web grounding (the coordinator does the search)."""
-    from . import web
+    from . import usage, web
 
     if not config.WEB_ENABLED:
         raise ExecutionError("web access is disabled (GANGOF8_WEB=0)")
@@ -1593,7 +1593,8 @@ def _web_search(session: Session, action: ProposedAction, data_dir: Path) -> str
     if not query:
         raise ExecutionError("web_search requires a non-empty query")
     try:
-        return web.web_search(query, data_dir=data_dir)
+        with usage.for_run(session.session_id):
+            return web.web_search(query, data_dir=data_dir)
     except web.WebError as e:
         raise ExecutionError(str(e)) from e
 

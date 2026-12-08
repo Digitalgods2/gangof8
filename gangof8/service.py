@@ -36,6 +36,7 @@ from . import (
     recovery,
     skills,
     smoke,
+    usage,
     validation,
 )
 from .artifacts import parse_proposals
@@ -392,6 +393,7 @@ class GangOf8Service:
         # offline) are routed around instead of retried into the ground.
         self.seat_health = SeatHealth()
         self.registry.health = self.seat_health
+        self.registry.on_usage = self._record_usage
         if self.backend == "cli":
             # A disabled OpenRouter seat is never registered merely because a
             # stale/custom role mapping references it.
@@ -1257,7 +1259,16 @@ class GangOf8Service:
         if cached and time.monotonic() - cached[0] <= config.JEV_CACHE_TTL:
             return {**cached[1], "cached": True}
         try:
-            result = self.jev.evaluate(state=state, questions=questions)
+            result = None
+            try:
+                result = self.jev.evaluate(state=state, questions=questions)
+            finally:
+                usage.record(
+                    self._data_dir, seat="JEV", purpose=usage.ROUTING,
+                    model=self.jev.model, ok=result is not None,
+                    usage=usage.Usage(
+                        input_tokens=result.input_tokens, output_tokens=result.output_tokens,
+                        cost_usd=result.cost_usd, billed=True) if result else None)
             task_answer = result.answers.get("task_type") or {}
             choice = str(task_answer.get("choice") or "")
             probabilities = task_answer.get("probabilities") or {}
@@ -1270,6 +1281,7 @@ class GangOf8Service:
                 "duration_ms": result.duration_ms,
                 "input_tokens": result.input_tokens,
                 "output_tokens": result.output_tokens,
+                "cost_usd": result.cost_usd,
                 "task_type": choice,
                 "task_type_confidence": min(1.0, max(0.0, confidence)),
                 "task_type_probabilities": probabilities,
@@ -2155,6 +2167,38 @@ class GangOf8Service:
             self._sys_log("cli_scratch_gc", {"removed": removed})
         return {"removed": removed}
 
+    def _record_usage(self, seat: str, purpose: str, model: Optional[str],
+                      used: Optional[usage.Usage], ok: bool) -> None:
+        usage.record(self._data_dir, seat=seat, purpose=purpose, model=model, usage=used, ok=ok,
+                     run_id=cancellation.current_session() or "")
+
+    def usage_overview(self) -> dict:
+        """What was spent today and lately, and what the composer itself will spend."""
+        now = time.time()
+        return {
+            "today": usage.summary(self._data_dir, since=usage.midnight()),
+            "last_30_days": usage.summary(self._data_dir, since=now - 30 * 86400),
+            "enhance_seat": self._enhance_seat()[0],
+            "routing_model": (
+                self.jev.model if self.jev and self.secrets.has("openrouter") else None),
+        }
+
+    def run_usage(self, session: dict) -> dict:
+        """One session's spending or, inside a build, the whole build's."""
+        goal = self.goals.get(session["goal_id"]) if session.get("goal_id") else None
+        runs = {session["session_id"]}
+        if goal:
+            runs |= {goal.goal_id, *(
+                item["session_id"] for item in goal.model_call_reservations
+                if item.get("session_id"))}
+        return usage.summary(self._data_dir, run_ids=runs)
+
+    def _enhance_seat(self) -> tuple[Optional[str], Role]:
+        for role in (Role.summarizer, Role.lead):
+            if self.role_agents.get(role) in self.registry.names():
+                return self.role_agents[role], role
+        return None, Role.lead
+
     def enhance_prompt(self, text: str) -> dict:
         """The Enhance button: amplify a raw prompt with the strong CODIFIER model
         (the summarizer seat, else the lead) — prompt amplification benefits from
@@ -2164,14 +2208,13 @@ class GangOf8Service:
         raw = (text or "").strip()
         if not raw:
             raise ValueError("nothing to enhance")
-        agent, role = self.role_agents.get(Role.summarizer), Role.summarizer
-        if not agent or agent not in self.registry.names():
-            agent, role = self.role_agents.get(Role.lead), Role.lead
-        if not agent or agent not in self.registry.names():
+        agent, role = self._enhance_seat()
+        if not agent:
             raise ValueError("no model is available to enhance with")
         result = self.registry.call(agent, role,
                                     f"{AMPLIFY_PROMPT}\n\nRAW PROMPT TO AMPLIFY:\n{raw}",
-                                    timeout_s=0)
+                                    timeout_s=config.BUFFERED_CALL_HARD_TIMEOUT,
+                                    purpose=usage.ENHANCE)
         enhanced = _strip_fence(result.content or "")
         if not enhanced:
             raise RuntimeError("the lead model returned nothing")
@@ -2188,7 +2231,7 @@ class GangOf8Service:
         except OSError:
             pass  # saving a copy is best-effort; the enhancement still returns
         return {"enhanced": enhanced, "original": raw, "agent": agent,
-                "model": result.model, "saved": saved}
+                "model": result.model, "saved": saved, "usage": result.usage.model_dump()}
 
     def run(self, text: str, source: str = "cli", budgets: Optional[Budgets] = None,
             attachments: Optional[list[str]] = None,

@@ -24,6 +24,7 @@ from .. import cancellation, config
 from ..cancellation import SessionCancelled
 from ..models import Role
 from ..registry import AdapterResult, AgentCallStopped, AgentError
+from ..usage import Usage
 
 _APP_TITLE = "Gang of 8"
 _REFERER = "https://github.com/Digitalgods2/gangof8"
@@ -328,18 +329,23 @@ class OpenRouterAdapter:
             detail = (error_text or "").strip()[:300]
             raise AgentError(f"{self.name} (OpenRouter) HTTP {status_code}: {detail}")
         content = "".join(content_parts).strip()
+        used = Usage(
+            input_tokens=usage.get("prompt_tokens") or 0,
+            output_tokens=usage.get("completion_tokens") or 0,
+            cost_usd=usage.get("cost"), billed=True,
+        ) if usage else None
         if not content:
-            if reasoning_chars[0]:
-                raise AgentError(
-                    f"{self.name} (OpenRouter) reasoning_only_output: streamed "
-                    f"{reasoning_chars[0]} reasoning characters but 0 final-answer "
-                    f"characters (finish_reason={finish_reason[0] or 'unknown'})"
-                )
-            raise AgentError(
+            error = AgentError(
+                f"{self.name} (OpenRouter) reasoning_only_output: streamed "
+                f"{reasoning_chars[0]} reasoning characters but 0 final-answer "
+                f"characters (finish_reason={finish_reason[0] or 'unknown'})"
+                if reasoning_chars[0] else
                 f"{self.name} (OpenRouter) returned empty output "
                 f"(finish_reason={finish_reason[0] or 'unknown'})"
             )
-        tokens = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
-        return AdapterResult(content=content, tokens=tokens,
+            error.usage = used
+            raise error
+        return AdapterResult(content=content, usage=used,
+                             tokens=used.input_tokens + used.output_tokens if used else 0,
                              duration_ms=int((time.monotonic() - t0) * 1000),
                              model=response_model)
