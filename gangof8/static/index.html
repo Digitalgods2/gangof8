@@ -21,22 +21,22 @@
     <span class="bpill tagline">🔒 audited execution · manual or God mode</span>
     <span id="seatHealth" class="seat-health" title="live seat health"></span>
     <div class="hgroup">
-      <button class="hbtn" title="Hard refresh — reload the page, bypassing cache (like Ctrl/Cmd+F5)" onclick="hardRefresh()">⟳</button>
-      <button class="hbtn" title="Save this session (task, summary, risks, files, contributions, timeline) as a Markdown file" onclick="savePage()">💾</button>
-      <button class="hbtn" title="Settings" onclick="openSettings()">⚙</button>
+      <button class="hbtn" title="Hard refresh — reload the page, bypassing cache (like Ctrl/Cmd+F5)" onclick="hardRefresh()">Reload</button>
+      <button class="hbtn" title="Save this session (task, summary, risks, files, contributions, timeline) as a Markdown file" onclick="savePage()">Export</button>
+      <button class="hbtn" title="Settings" onclick="openSettings()">Settings</button>
       <button class="hbtn" title="How Gang of Eight executes and recovers" onclick="openHelp()">Help</button>
-      <button class="hbtn" title="Diagnostics" onclick="window.open('/diagnostics','_blank')">Diag</button>
+      <button class="hbtn" title="Diagnostics" onclick="window.open('/diagnostics','_blank')">Diagnostics</button>
     </div>
   </div>
   <div id="aiSeatToggles" class="ai-seat-toggles" role="group"
        aria-label="Enabled AI brands" aria-busy="true">
-    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="codex" disabled>OpenAI</label>
-    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="claude" disabled>Anthropic</label>
-    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="gemini" disabled>Gemini</label>
-    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="deepseek" disabled>DeepSeek</label>
-    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="glm" disabled>GLM</label>
-    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="qwen" disabled>Qwen</label>
-    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="kimi" disabled>Kimi</label>
+    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="codex" disabled>OpenAI<small></small></label>
+    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="claude" disabled>Anthropic<small></small></label>
+    <label><input type="checkbox" data-settings-map="cli_enabled" data-seat="gemini" disabled>Gemini<small></small></label>
+    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="deepseek" disabled>DeepSeek<small></small></label>
+    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="glm" disabled>GLM<small></small></label>
+    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="qwen" disabled>Qwen<small></small></label>
+    <label><input type="checkbox" data-settings-map="openrouter_enabled" data-seat="kimi" disabled>Kimi<small></small></label>
     <span id="aiSeatToggleStatus" class="ai-seat-toggle-status" role="status" aria-live="polite"></span>
   </div>
 </header>
@@ -166,7 +166,7 @@
       <span>History</span>
       <button id="deleteAllHistory" class="history-delete-all" type="button"
               title="Permanently delete all session and goal history"
-              onclick="deleteAllHistory()">Del All</button>
+              onclick="deleteAllHistory()">Delete all</button>
     </div>
     <div id="feedWrap">
       <h2>Live activity <span id="feedDot" class="feed-dot"></span></h2>
@@ -204,10 +204,10 @@
       <option value="build_team">Planned build · parallel when decomposable</option>
     </select>
     <label id="advWrap" title="Show the comparison routes: every seat answers (Council) or every seat writes a complete solution and all but one is discarded (Best-of-all)">
-      <input type="checkbox" id="advancedRoutes"> Advanced
+      <input type="checkbox" id="advancedRoutes"> Show costlier modes
     </label>
     <label id="godWrap" class="god-toggle" title="Advance-consent to in-contract actions for this run. Scope, hashes, and every automatic approval remain audited. The run still stops on missing information, cancellation, finite budget exhaustion, or exhausted recovery.">
-      <input type="checkbox" id="godMode"> God mode
+      <input type="checkbox" id="godMode"> God mode: approve for me
     </label>
   </div>
   <div class="crow">

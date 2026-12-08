@@ -2732,6 +2732,16 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         except Exception:  # noqa: BLE001 — SDK/network trouble ⇒ public catalog wins
             return []
 
+    def seats_not_set_up(self) -> dict[str, str]:
+        """Seats that cannot answer whatever their switch says, and what they need."""
+        missing = {a: "not installed" for a in ("claude", "codex", "gemini")
+                   if not cli_available(a)}
+        if "gemini" in missing and self.secrets.has("gemini"):
+            del missing["gemini"]  # runs on the API key alone
+        if not self.secrets.has("openrouter"):
+            missing.update(dict.fromkeys(config.OPENROUTER_SEATS, "needs a key"))
+        return missing
+
     def seats(self, refresh: bool = False) -> dict:
         """All seats the council can use, with availability — used to populate the
         role→agent dropdowns. CLI seats are available when on PATH; OpenRouter

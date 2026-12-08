@@ -343,6 +343,8 @@ class Governance:
         approval = next((a for a in session.approvals if a.approval_id == approval_id), None)
         if approval is None:
             raise KeyError(f"no approval {approval_id} on session {session.session_id}")
+        if approval.status != "pending":
+            raise ValueError(f"this was already {approval.status}")
         approval.status = "approved" if approved else "denied"
         approval.resolved_at = utcnow()
         approval.resolved_by = by

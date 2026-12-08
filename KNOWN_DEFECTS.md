@@ -207,6 +207,34 @@ than the governance boundary allows, none of them needing an approval.
   - Importing the app starts recovery and cleanup, on the real `data/` folder.
   - Resolution: the tests point every data folder at a temporary one first.
 
+- **GO8-064 - The dashboard is unusable on a narrow screen**
+  - Status: fixed on 2026-12-08.
+  - The message box was missing, the open session was out of view and the page
+    scrolled sideways.
+  - Resolution: one column up to 900 px, with the open session on top and the message
+    box at the bottom edge.
+
+- **GO8-065 - A refused action looks like nothing happened**
+  - Status: fixed on 2026-12-08.
+  - Approving, denying, answering, cancelling and deleting ignored the server's
+    refusal. A second click could also turn an approval into a denial, or back.
+  - Resolution: the reason is shown, and a decision is taken once.
+
+- **GO8-066 - The dashboard loses the user's place**
+  - Status: fixed on 2026-12-08.
+  - A package opened during a build was replaced by the active one at the next
+    refresh. Notes, replies and files typed for one session appeared in the next one,
+    from where they could be sent to the wrong run.
+  - Resolution: an opened package stays open, and unsent text belongs to its session.
+
+- **GO8-067 - Parts of the dashboard need a mouse or a guess**
+  - Status: fixed on 2026-12-08.
+  - Help opened underneath the page, session rows were unreachable by keyboard, and
+    dialogs ignored Escape. A fresh install showed seven ticked seats without saying
+    which could answer, and several buttons were icons or abbreviations.
+  - Resolution: all of these work from the keyboard, a seat says "not installed" or
+    "needs a key", and the buttons say what they do.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)

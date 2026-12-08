@@ -93,7 +93,7 @@ verification, and recovery logic. They differ only in collaboration shape.
 
 A router reads each request and picks the smallest shape that fits, explaining
 its choice before the run starts. The composer's **Execution** selector offers
-`Auto`, `Focused` and `Planned build`; an **Advanced** checkbox reveals the two
+`Auto`, `Focused` and `Planned build`; a **Show costlier modes** checkbox reveals the two
 comparison routes, `Council` and `Best-of-all`.
 
 They sit behind an opt-in because they cost a multiple of the others: every
@@ -889,7 +889,7 @@ labelled historical and points to the running retry. Package briefs omit live
 status words because their text is a start-time snapshot, while the goal card
 and build-team roster always render the current authoritative package state.
 
-The top of the dashboard's history rail includes **Del All** for clearing local
+The top of the dashboard's history rail includes **Delete all** for clearing local
 history. It opens one confirmation dialog with **No** and **Yes, delete all**;
 no confirmation phrase must be typed. Confirming cancels any active sessions or
 goals and permanently removes all session records, goal records, transcripts,

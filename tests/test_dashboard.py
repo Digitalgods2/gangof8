@@ -99,7 +99,7 @@ def test_header_has_immediate_ai_brand_seat_toggles(client):
     assert 'id="aiSeatToggles"' in page
     assert page.index('class="header-top"') < page.index('id="aiSeatToggles"')
     for brand in ("OpenAI", "Anthropic", "Gemini", "DeepSeek", "GLM", "Qwen", "Kimi"):
-        assert f">{brand}</label>" in page
+        assert f">{brand}<small></small></label>" in page
     assert page.count('data-settings-map="cli_enabled"') == 3
     assert page.count('data-settings-map="openrouter_enabled"') == 4
 

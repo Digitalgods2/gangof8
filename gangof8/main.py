@@ -469,6 +469,7 @@ def seats() -> dict:
     return {
         "panel": service.panel,
         "seats": service.seat_health.snapshot(),
+        "missing": service.seats_not_set_up(),
     }
 
 

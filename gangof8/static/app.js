@@ -63,7 +63,7 @@ function collapsible(key, summary, body, defaultOpen) {
   const open = openSections[key];
   return `
     <div class="card collapse ${open ? "open" : ""}" data-sec="${key}">
-      <div class="chd" onclick="toggleSection('${key}')">
+      <div class="chd" role="button" tabindex="0" onclick="toggleSection('${key}')">
         <span class="tw">▶</span>
         <h3>${summary}</h3>
       </div>
@@ -132,7 +132,7 @@ async function toggleHeaderSeat(input) {
   const previous = !desired;
   const mapName = input.dataset.settingsMap;
   const seat = input.dataset.seat;
-  const brand = input.closest("label")?.textContent.trim() || seat;
+  const brand = input.nextSibling?.textContent.trim() || seat;
   let latest = null;
   headerSeatSaveBusy = true;
   const optimistic = Object.assign(
@@ -282,7 +282,7 @@ function renderEmptyHero() {
         <span class="bpill">🧾 Full audit trail</span>
       </div>
       <h1>One question.<br><span class="grad-text">Every AI you have.</span><br>One answer you can trust.</h1>
-      <p>Pick a session on the left — or give the council something hard in the box below.</p>
+      <p>Pick a session from the list — or give the council something hard in the box below.</p>
     </div>`;
 }
 
@@ -609,6 +609,9 @@ function bindComposerDrag() {
 
 // ---- respond-to-council attachments — multi-modal like the main composer ----
 let fuAttachments = [];  // [{id, name, kind}]
+// Notes, answers and files not sent yet, by session: what was typed for one run
+// must not show up in, or be sent to, another.
+const _typed = {};
 const fuChips = () => fuAttachments.map(a => `
   <span class="chip ${esc(a.kind)}">${KIND_ICON[a.kind] || "📎"} ${esc(a.name)}
     <span class="x" onclick="removeFuAttachment('${esc(a.id)}')">✕</span></span>`).join("");
@@ -804,9 +807,23 @@ async function workbenchRequest(path, options = {}) {
   else body = await response.text().catch(() => "");
   if (!response.ok) {
     const detail = body && typeof body === "object" ? body.detail : body;
-    throw new Error(detail || `HTTP ${response.status}`);
+    throw new Error((typeof detail === "string" ? detail : JSON.stringify(detail))
+      || `HTTP ${response.status}`);
   }
   return body;
+}
+
+// For anything the user pressed: when it did not happen, say so and why.
+// `api()` returns the server's refusal as if it were an answer.
+async function act(what, path, method = "POST", body = null) {
+  try {
+    await workbenchRequest(path, {method, ...(body && {
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})});
+    return true;
+  } catch (error) {
+    alert(`Could not ${what}: ${error.message || error}`);
+    return false;
+  }
 }
 
 function closeContractReview() {
@@ -1213,9 +1230,10 @@ let _sessionsCache = [];
 // ---- goal following: the MAIN PANE tracks the active goal ------------------
 // While a goal is live the right pane shouldn't sit on the empty hero: show a
 // planning state until milestone 1's session exists, then open each milestone's
-// session as the goal advances. Selecting an unrelated session stops the
-// steering; it resumes if you come back to one of the goal's sessions.
+// session as the goal advances. Opening any other session stops the steering;
+// it resumes when you open the one the goal is working on.
 let _followGoal = null, _planShownFor = "";
+let _picked = null;  // the session the user opened; never steered away from
 
 function _goalSessions(g) {
   return goalSessionIds(g, _sessionsCache);
@@ -1254,7 +1272,8 @@ function _followActiveGoal() {
   const cur = ms[fg.current_index] || ms[ms.length - 1] || null;
   const latest = fg.actionable_session_id || fg.release_session_id
     || (cur && cur.session_id) || _goalSessions(fg).slice(-1)[0] || null;
-  if (latest && latest !== current) {
+  if (latest === _picked) _picked = null;
+  if (latest && latest !== current && !(current && current === _picked)) {
     detailRefreshGate.invalidate();
     current = latest; _lastDetailSig = ""; _lastListSig = ""; _planShownFor = "";
     if (location.hash !== "#" + latest) history.replaceState(null, "", "#" + latest);
@@ -1291,12 +1310,44 @@ function humanStatus(st) {
   return STATUS_WORDS[st] || String(st || "").replaceAll("_", " ");
 }
 
-function openHelp() {
-  document.getElementById("helpOverlay")?.classList.add("open");
+function openOverlay(id) {
+  const overlay = document.getElementById(id);
+  overlay.opener = document.activeElement;
+  overlay.classList.add("open");
+  overlay.querySelector("button.x, button.ghost")?.focus();
 }
+function closeOverlay(id) {
+  const overlay = document.getElementById(id);
+  overlay.classList.remove("open");
+  if (overlay.opener?.isConnected) overlay.opener.focus();
+}
+function openHelp() { openOverlay("helpOverlay"); }
+function closeHelp() { closeOverlay("helpOverlay"); }
 
-function closeHelp() {
-  document.getElementById("helpOverlay")?.classList.remove("open");
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !e.isComposing) {
+    const close = [  // topmost first
+      ["contractOverlay", () => closeContractReview()],
+      ["deleteHistoryOverlay", () => closeDeleteHistoryConfirm()],
+      ["fsOverlay", () => closeFs()],
+      ["settingsOverlay", () => closeSettings()],
+      ["helpOverlay", () => closeHelp()],
+      ["plusMenu", () => document.getElementById("plusMenu").classList.remove("open")],
+    ].find(([id]) => document.getElementById(id)?.classList.contains("open"));
+    if (close) { e.preventDefault(); close[1](); }
+  } else if ((e.key === "Enter" || e.key === " ")
+             && e.target.matches?.('[role="button"][tabindex]')) {
+    e.preventDefault();  // rows and section headings are not real buttons
+    e.target.click();
+  }
+});
+
+// Rebuilding a list drops the keyboard focus: put it back on the same row.
+function setRows(el, html) {
+  const row = el.contains(document.activeElement)
+    ? document.activeElement.closest("[data-row]")?.dataset.row : null;
+  el.innerHTML = html;
+  if (row) el.querySelector(`[data-row="${CSS.escape(row)}"]`)?.focus({preventScroll: true});
 }
 
 // Model spend is disclosed VISIBLY, never hover-only. A run routinely pulls in
@@ -1372,7 +1423,8 @@ function goalCard(g) {
     const title = `${m.title}${m.owner ? ` — accountable owner ${m.owner}` : ""}${edge}${attempts}${fanout}${callAttempts}${working}`;
     return `
       <div class="gms ${esc(rowStatus)}" title="${esc(title)}"
-           ${m.session_id ? `onclick="select('${esc(m.session_id)}')"` : ""}>
+           ${m.session_id ? `role="button" tabindex="0" data-row="${esc(m.session_id)}"
+           onclick="select('${esc(m.session_id)}')"` : ""}>
         <span class="gicon">${icons[rowStatus] || "○"}</span>
         <span class="gtitle">${esc(m.title)}${m.owner ? ` <small>— ${esc(m.owner)}${esc(edge)}${esc(attempts)}${esc(fanout)}${esc(callAttempts)}${esc(working)}</small>` : ""}</span>
       </div>`;
@@ -1567,7 +1619,7 @@ async function refreshGoals(sessions = null) {
   const sig = JSON.stringify(_goalsCache) + "|checkins:" + checkinState;
   if (sig === _lastGoalsSig || _hasSelectionIn(el)) return;
   _lastGoalsSig = sig;
-  el.innerHTML = _goalsCache.map(goalCard).join("");
+  setRows(el, _goalsCache.map(goalCard).join(""));
 }
 
 async function resumeGoal(id, ev) {
@@ -1629,7 +1681,7 @@ async function cancelGoal(id, ev) {
   if (ev) ev.stopPropagation();  // no event when called from the composer button
   if (!confirm("Cancel this goal? Every running package will be cancelled too.")) return;
   detailRefreshGate.invalidate(); _lastDetailSig = "";
-  await fetch(`/goals/${encodeURIComponent(id)}/cancel`, {method: "POST"});
+  await act("cancel this goal", `/goals/${encodeURIComponent(id)}/cancel`);
   _lastGoalsSig = ""; pollLoop();
 }
 
@@ -1638,7 +1690,7 @@ async function cancelSession(id, ev) {
   if (!confirm("Cancel this repair run? Active model calls will be stopped.")) return;
   detailRefreshGate.invalidate();
   _lastDetailSig = "";
-  await fetch(`/sessions/${encodeURIComponent(id)}/cancel`, {method: "POST"});
+  await act("cancel this run", `/sessions/${encodeURIComponent(id)}/cancel`);
   _lastGoalsSig = "";
   pollLoop();
 }
@@ -1646,7 +1698,7 @@ async function cancelSession(id, ev) {
 async function deleteGoal(id, ev) {
   ev.stopPropagation();
   if (!confirm("Remove this goal? Its milestone sessions stay in the session list.")) return;
-  await fetch(`/goals/${encodeURIComponent(id)}`, {method: "DELETE"});
+  await act("remove this goal", `/goals/${encodeURIComponent(id)}`, "DELETE");
   _lastGoalsSig = ""; pollLoop();
 }
 
@@ -1700,7 +1752,7 @@ async function confirmDeleteAllHistory() {
   } catch (error) {
     alert("Could not delete the history: " + (error.message || error));
   } finally {
-    if (button) { button.textContent = "Del All"; }
+    if (button) { button.textContent = "Delete all"; }
   }
 }
 
@@ -1753,8 +1805,9 @@ async function refresh() {
     return sessions;
   }
   _lastListSig = listSig;
-  el.innerHTML = visibleSessions.map(s => `
-    <div class="session ${s.session_id===current?"active":""}" onclick="select('${s.session_id}')">
+  setRows(el, visibleSessions.map(s => `
+    <div class="session ${s.session_id===current?"active":""}" role="button" tabindex="0"
+         data-row="${esc(s.session_id)}" onclick="select('${s.session_id}')">
       <button class="trash" title="Delete this session" onclick="deleteSession('${s.session_id}', event)">🗑</button>
       <div class="text">${esc(s.task_text) || "(no text)"}</div>
       <div class="meta">
@@ -1765,7 +1818,7 @@ async function refresh() {
       </div>
     </div>`).join("") || (_goalsCache.length
       ? '<div class="sub" style="padding:8px 4px">Package attempts are grouped under Goals above.</div>'
-      : "");
+      : ""));
   if (current) await _refreshDetail();
   return sessions;
 }
@@ -1895,6 +1948,11 @@ async function refreshSeatHealth() {
     return `<span class="seatb ${cls}" title="${esc(seat)}: ${esc(state)}${esc(reason)}">${esc(seat)}${esc(label)}</span>`;
   };
   el.innerHTML = (d.panel || []).map(badge).join("");
+  document.querySelectorAll("#aiSeatToggles input[data-seat]").forEach(input => {
+    const label = input.closest("label"), missing = (d.missing || {})[input.dataset.seat] || "";
+    label.classList.toggle("missing", !!missing);
+    label.querySelector("small").textContent = missing;
+  });
 }
 
 const POLL_ACTIVE_DEFAULT = 3000, POLL_IDLE = 20000, POLL_HIDDEN = 30000;
@@ -1926,8 +1984,7 @@ async function pollLoop() {
 async function deleteSession(id, ev) {
   ev.stopPropagation();  // don't also select the row
   if (!confirm("Delete this session permanently? Its transcript and log will be removed.")) return;
-  const r = await fetch("/sessions/" + encodeURIComponent(id), {method: "DELETE"});
-  if (r.ok) {
+  if (await act("delete this session", "/sessions/" + encodeURIComponent(id), "DELETE")) {
     if (current === id) {
       detailRefreshGate.invalidate();
       current = null;
@@ -1940,11 +1997,13 @@ async function deleteSession(id, ev) {
 
 function select(id) {
   detailRefreshGate.invalidate();
-  current = id; _lastDetailSig = ""; _lastListSig = "";
+  current = _picked = id; _lastDetailSig = ""; _lastListSig = "";
   // deep link: keep the open session in the URL so a refresh (or a shared
   // link) lands back on it instead of the empty state
   if (location.hash !== "#" + id) history.replaceState(null, "", "#" + id);
   refresh();
+  // On a narrow screen the session opens above the list.
+  if (matchMedia("(max-width:900px)").matches) document.getElementById("right").scrollIntoView();
 }
 
 function _detailList(label, values) {
@@ -2523,13 +2582,17 @@ function renderDetail(s) {
   // The poll timer re-renders this pane every few seconds; snapshot any
   // in-progress answer text + focus/caret + scroll so reading/typing isn't
   // clobbered mid-word.
+  const shown = right.dataset.session, sameSession = shown === s.session_id;
   const draft = {};
   right.querySelectorAll('textarea[id^="ans_"], #followupText, [data-draft]').forEach(t => {
     let start = null, end = null;
     try { start = t.selectionStart; end = t.selectionEnd; } catch (_) {}
     draft[t.id] = {v: t.value, start, end, focused: document.activeElement === t};
   });
-  const scrollTop = right.scrollTop;
+  if (shown && Object.keys(draft).length) _typed[shown] = {draft, files: fuAttachments};
+  if (!sameSession) fuAttachments = _typed[s.session_id]?.files || [];
+  right.dataset.session = s.session_id;
+  const scrollTop = sameSession ? right.scrollTop : 0;
 
   const working = ["received","classified","deliberating","composing"].includes(s.status);
   const statusBrief = runStatusBrief(s, sessionGoal, _liveEvents);
@@ -3097,11 +3160,11 @@ function renderDetail(s) {
   if (openSections["sec_timeline"] && current) loadTimeline(current);
 
   // Restore answer-in-progress + scroll position that survived this re-render.
-  for (const [id, d] of Object.entries(draft)) {
+  for (const [id, d] of Object.entries(_typed[s.session_id]?.draft || {})) {
     const t = document.getElementById(id);
     if (!t) continue;
     t.value = d.v;
-    if (d.focused) { t.focus(); try { t.setSelectionRange(d.start, d.end); } catch {} }
+    if (d.focused && sameSession) { t.focus(); try { t.setSelectionRange(d.start, d.end); } catch {} }
   }
   right.scrollTop = scrollTop;
   loadArtifacts(s.session_id);
@@ -3116,33 +3179,33 @@ function tickElapsed() {
   el.textContent = Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
 }
 
+const _resolving = new Set();  // a double click is one decision
 async function resolveApproval(aid, approved, approve_all = false) {
-  await api(`/sessions/${current}/approvals/${aid}`, {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({approved, approve_all, background:true})});
+  if (_resolving.has(aid)) return;
+  _resolving.add(aid);
+  await act(approved ? "approve this" : "deny this", `/sessions/${current}/approvals/${aid}`,
+    "POST", {approved, approve_all, background: true});
+  _resolving.delete(aid);
   pollLoop();  // work may resume → return to fast polling
 }
 
 async function answerInput(iid) {
   const text = document.getElementById("ans_" + iid).value;
   if (!text.trim()) return;
-  await api(`/sessions/${current}/inputs/${iid}`, {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({answer: text, background:true})});
+  await act("send your answer", `/sessions/${current}/inputs/${iid}`,
+    "POST", {answer: text, background: true});
   pollLoop();  // deliberation resumes → return to fast polling
 }
 
 async function chooseIntegration(iid, choice) {
-  await api(`/sessions/${current}/inputs/${iid}`, {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({answer: choice, background:true})});
+  await act("send your choice", `/sessions/${current}/inputs/${iid}`,
+    "POST", {answer: choice, background: true});
   pollLoop();
 }
 
 async function declineInput(iid) {
-  await api(`/sessions/${current}/inputs/${iid}`, {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({decline:true})});
+  await act("decline this question", `/sessions/${current}/inputs/${iid}`,
+    "POST", {decline: true});
   refresh();
 }
 
@@ -3235,7 +3298,7 @@ async function togglePw(id, btn) {
 }
 
 async function openSettings() {
-  document.getElementById("settingsOverlay").classList.add("open");
+  openOverlay("settingsOverlay");
   document.getElementById("savedNote").textContent = "";
   document.getElementById("settingsBody").innerHTML = '<div class="empty">Loading…</div>';
   const [settings, seatsResp, wsResp, keyResp, gemResp] = await Promise.all([
@@ -3255,9 +3318,7 @@ async function openSettings() {
   renderSettings(settings, seatsCache);
 }
 
-function closeSettings() {
-  document.getElementById("settingsOverlay").classList.remove("open");
-}
+function closeSettings() { closeOverlay("settingsOverlay"); }
 
 function applyUiPreferences(ui) {
   uiPreferences = Object.assign(
@@ -3886,14 +3947,14 @@ const baseName = p => (p || "").replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boo
 const isDrive = p => /^[a-z]:\\?$/i.test(p);
 
 async function openFs() {
-  document.getElementById("fsOverlay").classList.add("open");
+  openOverlay("fsOverlay");
   await fsLoadNav();
   const cur = document.getElementById("ws_root").value.trim();
   // open at the current path, else Desktop, else Home, else drives
   const start = cur || (fsShortcuts.find(s => s.label === "Desktop") || fsShortcuts.find(s => s.label === "Home") || {}).path || "";
   fsNavigate(start);
 }
-function closeFs() { document.getElementById("fsOverlay").classList.remove("open"); }
+function closeFs() { closeOverlay("fsOverlay"); }
 
 let fsShortcuts = [];
 async function fsLoadNav() {
