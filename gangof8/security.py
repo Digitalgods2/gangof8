@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import ipaddress
 import os
+from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from . import config
 
@@ -55,3 +57,42 @@ def local_request_allowed(client_host: str | None) -> bool:
 def sensitive_local_action_allowed(client_host: str | None) -> bool:
     """Key reveal and OS file opening remain local even in remote-enabled mode."""
     return client_host in {None, "testclient"} or is_loopback_host(client_host)
+
+
+def addressed_locally(client_host: str | None, host_header: str | None) -> bool:
+    """Whether the request was sent to a loopback NAME, not just over loopback.
+
+    Every page open in the user's browser shares this machine's address, so the
+    client IP cannot tell the dashboard from a hostile site whose own domain was
+    pointed at 127.0.0.1 (DNS rebinding). The browser still sends that domain as
+    the Host. ``testserver`` is TestClient's default and is honoured only for it.
+    """
+    try:
+        name = urlsplit(f"//{host_header or ''}").hostname or ""
+    except ValueError:
+        return False
+    return is_loopback_host(name) or (client_host == "testclient" and name == "testserver")
+
+
+def sent_by_another_site(method: str, headers: Mapping[str, str]) -> bool:
+    """Whether a browser made this request on behalf of some other page.
+
+    Such a page cannot read the reply, but a POST would already have acted.
+    Browsers label every request with Sec-Fetch-Site; where that is missing (an
+    older browser, or plain http over a LAN) Origin is compared with Host.
+    Command-line clients send neither and are unaffected.
+    """
+    site = headers.get("sec-fetch-site")
+    if site:
+        if site in {"same-origin", "none"}:
+            return False
+        # Following a link to the dashboard is fine. Framing it is not.
+        return not (
+            method == "GET"
+            and headers.get("sec-fetch-mode") == "navigate"
+            and headers.get("sec-fetch-dest") == "document"
+        )
+    origin = headers.get("origin")
+    if not origin:
+        return False
+    return origin.partition("://")[2].lower() != headers.get("host", "").lower()

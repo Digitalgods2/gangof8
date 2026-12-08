@@ -338,3 +338,23 @@ def test_sessions_list_is_enriched(client, est):
 def test_sync_submit_still_works(client):
     created = client.post("/tasks", json={"text": TASK}).json()
     assert created["status"] == "done", "default (sync) behavior is unchanged"
+
+
+def test_model_text_cannot_leave_an_html_attribute():
+    """A model-written package title went into title="..." with its quotes
+    intact, so it could add an event handler to the dashboard."""
+    if shutil.which("node") is None:
+        pytest.skip("node not on PATH")
+    script = r"""
+const {esc, escAttr} = require('./gangof8/static/dashboard-utils.js');
+const hostile = `x" onmouseover="steal()" y='<img src=x onerror=steal()>&`;
+for (const escape of [esc, escAttr]) {
+  if (/["'<>]/.test(escape(hostile))) throw new Error('unescaped: ' + escape(hostile));
+  if (escape('&"') !== '&amp;&quot;') throw new Error('escaped twice: ' + escape('&"'));
+  if (escape(null) !== '' || escape(0) !== '0') throw new Error('non-strings changed');
+}
+"""
+    completed = subprocess.run(
+        ["node", "-e", script], cwd=os.getcwd(), capture_output=True, text=True, check=False
+    )
+    assert completed.returncode == 0, completed.stderr

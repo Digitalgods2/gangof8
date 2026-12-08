@@ -511,7 +511,7 @@ def test_profile_api_round_trip_preserves_keys_workspaces_and_sandbox(tmp_path, 
     assert current["openrouter_enabled"] == {"qwen": True}
     assert current["role_models"] == {"critic": "gpt-5.5"}
     assert current["ui"] == {"poll_interval_ms": 4444, "collapse_finished": False}
-    assert api.get("/settings/api-keys/openrouter/reveal").json()["value"] == "sk-or-keep-me"
+    assert api.post("/settings/api-keys/openrouter/reveal").json()["value"] == "sk-or-keep-me"
     workspaces = api.get("/workspaces").json()
     assert workspaces["active"] == workspace["id"]
     assert workspaces["sandbox_root"] == str(config.SANDBOX_ROOT)
@@ -697,14 +697,14 @@ def test_reveal_returns_full_key_only_on_explicit_request(tmp_path, monkeypatch)
     main_mod.service = GangOf8Service(data_dir=tmp_path)
     client = TestClient(main_mod.app)
     # nothing stored → present False, empty value (never an error)
-    r = client.get("/settings/api-keys/gemini/reveal")
+    r = client.post("/settings/api-keys/gemini/reveal")
     assert r.status_code == 200
     assert r.json() == {"name": "gemini", "present": False, "value": "", "source": None}
     client.put("/settings/api-keys/gemini", json={"value": "AIza-full-key-5555"})
-    assert client.get("/settings/api-keys/gemini/reveal").json()["value"] == "AIza-full-key-5555"
+    assert client.post("/settings/api-keys/gemini/reveal").json()["value"] == "AIza-full-key-5555"
     # the plain status endpoint STILL never returns the full key
     assert "AIza-full-key-5555" not in json.dumps(client.get("/settings/api-keys/gemini").json())
-    assert client.get("/settings/api-keys/stripe/reveal").status_code == 404
+    assert client.post("/settings/api-keys/stripe/reveal").status_code == 404
 
 
 # ---- roster model labels: one seat, two roles, two models --------------------

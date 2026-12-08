@@ -1378,10 +1378,17 @@ The service can browse local folders, reveal locally stored keys, and ask the
 operating system to open delivered files. It therefore binds to loopback by
 default and rejects non-local requests.
 
+Other websites open in your browser share this machine's address, so they are
+refused separately. The dashboard answers only at `127.0.0.1` or `localhost`,
+and a request another site makes on your behalf gets a 403. Ordinary links to
+the dashboard work; embedding it in another page does not. Scripts and `curl`
+are unaffected.
+
 Binding to a non-loopback host requires both `--allow-remote` and
 `GANGOF8_ALLOW_REMOTE=1`. Only do this behind authenticated access. Even when
-remote serving is enabled, revealing a key and opening a local file still
-require a loopback request. The API itself does not add user authentication.
+remote serving is enabled, other websites are still refused, and revealing a key
+or opening a local file still requires a request from this machine to
+`127.0.0.1` or `localhost`. The API itself does not add user authentication.
 
 ## Performance design
 

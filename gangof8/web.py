@@ -12,6 +12,7 @@ addresses so the council can never be steered into your internal services.
 from __future__ import annotations
 
 import html as _html
+import http.client
 import ipaddress
 import re
 import socket
@@ -19,7 +20,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlparse
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 from typing import Optional
 
 from . import config
@@ -29,11 +30,21 @@ class WebError(Exception):
     pass
 
 
+def _refuse_internal(address: str) -> None:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if not ip.is_global or ip.is_reserved or ip.is_multicast:
+        raise WebError("refusing to fetch a private/internal address")
+
+
 def _guard_url(url: str) -> str:
     p = urlparse((url or "").strip())
     if p.scheme not in ("http", "https"):
         raise WebError("only http/https URLs are allowed")
-    host = (p.hostname or "").lower()
+    host = unquote(p.hostname or "").lower()  # urllib decodes it too
     if not host:
         raise WebError("invalid URL (no host)")
     if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
@@ -43,14 +54,54 @@ def _guard_url(url: str) -> str:
     except socket.gaierror:
         addrs = set()  # unresolvable: urlopen will fail naturally
     for a in addrs:
-        try:
-            ip = ipaddress.ip_address(a)
-        except ValueError:
-            continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
-                or ip.is_multicast or ip.is_unspecified:
-            raise WebError("refusing to fetch a private/internal address")
+        _refuse_internal(a)
     return url
+
+
+# _guard_url judges the link; these judge the connection. urllib decodes and
+# resolves the name again for itself, so http://127%2e0%2e0%2e1/ and a name that
+# changes its address after the check both passed the guard and reached this
+# machine. The peer is checked before any request is sent.
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _refuse_internal(self.sock.getpeername()[0])
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _refuse_internal(self.sock.getpeername()[0])
+
+
+def _proxied(req: urllib.request.Request) -> bool:
+    """A configured proxy makes the real connection, so the peer we see is the
+    proxy itself, which is often on this machine or network."""
+    return req.has_proxy() or bool(getattr(req, "_tunnel_host", None))
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return super().http_open(req) if _proxied(req) \
+            else self.do_open(_PublicHTTPConnection, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return super().https_open(req) if _proxied(req) \
+            else self.do_open(_PublicHTTPSConnection, req)
+
+
+class _GuardedRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _guard_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(req: urllib.request.Request):
+    return urllib.request.build_opener(
+        _PublicHTTPHandler, _PublicHTTPSHandler, _GuardedRedirects,
+    ).open(req, timeout=config.WEB_FETCH_TIMEOUT)
 
 
 _SCRIPT = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
@@ -70,7 +121,7 @@ def web_fetch(url: str) -> str:
     req = urllib.request.Request(
         url, headers={"User-Agent": "GangOf8/1.0 (council web_fetch)"})
     try:
-        with urllib.request.urlopen(req, timeout=config.WEB_FETCH_TIMEOUT) as resp:
+        with _open(req) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             raw = resp.read(config.WEB_FETCH_MAX_BYTES)
     except WebError:
@@ -158,7 +209,7 @@ def public_web_search(query: str) -> str:
     req = urllib.request.Request(
         url, headers={"User-Agent": "GangOf8/1.0 (council research)"})
     try:
-        with urllib.request.urlopen(req, timeout=config.WEB_FETCH_TIMEOUT) as resp:
+        with _open(req) as resp:
             raw = resp.read(config.WEB_FETCH_MAX_BYTES)
         root = ET.fromstring(raw)
     except Exception as exc:  # noqa: BLE001 - normalized provider error

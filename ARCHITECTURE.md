@@ -108,6 +108,8 @@ The FastAPI service is localhost-only by default. `cli.py serve` rejects a
 non-loopback bind host unless the operator supplies `--allow-remote` and sets
 `GANGOF8_ALLOW_REMOTE=1`. Local-machine actions that reveal a key or ask the OS
 to open a file remain restricted to local requests even in remote-enabled mode.
+Requests a browser makes for another website are refused in both modes, and in
+local mode the Host must be a loopback name (`security.py`).
 
 `reporting.run_summary()` turns persisted session data into a compact audit
 view: call counts, accumulated model time, contribution counts by agent/model,

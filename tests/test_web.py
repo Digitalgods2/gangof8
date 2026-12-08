@@ -2,6 +2,11 @@
 governed as no-approval 'web' skills usable mid-deliberation. SSRF-guarded.
 """
 
+import http.server
+import socket
+import threading
+import urllib.request
+
 import pytest
 
 from gangof8 import config, web
@@ -41,6 +46,7 @@ def test_web_skill_metadata():
 @pytest.mark.parametrize("bad", [
     "http://localhost/x", "http://127.0.0.1/x", "https://127.0.0.1:8790/secret",
     "http://10.0.0.5/", "http://192.168.1.1/", "http://169.254.1.1/",
+    "http://127%2e0%2e0%2e1/", "http://100.64.0.1/",  # encoded; shared (VPN) range
     "file:///etc/passwd", "ftp://example.com/x",
 ])
 def test_web_fetch_refuses_internal_and_non_http(bad):
@@ -135,3 +141,72 @@ def test_web_search_runs_mid_deliberation(session, tmp_path, monkeypatch):
     loop._resolve_skill_requests(session, member, "P", contribution, call, gov, store)
     assert "web result for latest fastapi release" in prompts[0]
     assert any(a.kind == "web_search" and a.status == "executed" for a in session.proposed_actions)
+
+
+# --- the address actually reached, not just the one in the link ---------------
+
+@pytest.fixture()
+def internal(monkeypatch):
+    """A service on this machine that records every request it receives."""
+    hits = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path.startswith("/redirect?"):
+                self.send_response(302)
+                self.send_header("Location", self.path.partition("?")[2])
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"internal secret")
+
+        def log_message(self, *args):
+            pass
+
+    # a proxy configured on the test machine must not answer for it
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_port, hits
+    server.shutdown()
+    server.server_close()
+
+
+def test_web_fetch_refuses_an_encoded_local_address(internal):
+    """The URL check saw an unresolvable name; urllib decoded it to 127.0.0.1."""
+    port, hits = internal
+    with pytest.raises(web.WebError, match="internal"):
+        web.web_fetch(f"http://127%2e0%2e0%2e1:{port}/reveal")
+    assert hits == []
+
+
+def test_web_fetch_refuses_a_name_that_moves_after_the_check(internal, monkeypatch):
+    port, hits = internal
+    real, lookups = socket.getaddrinfo, []
+
+    def moving(host, *args, **kwargs):
+        if host == "moving.example":
+            lookups.append(host)
+            host = "93.184.215.14" if len(lookups) == 1 else "127.0.0.1"
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", moving)
+    with pytest.raises(web.WebError, match="internal"):
+        web.web_fetch(f"http://moving.example:{port}/reveal")
+    assert len(lookups) == 2 and hits == []
+
+
+@pytest.mark.parametrize("target", ["http://localhost:{port}/reveal", "ftp://example.com/x"])
+def test_web_fetch_checks_every_redirect(internal, monkeypatch, target):
+    port, hits = internal
+    # Stand in for a public site: its address passes, "localhost" still must not.
+    monkeypatch.setattr(web, "_refuse_internal", lambda address: None)
+    start = f"http://127.0.0.1:{port}/redirect?"
+    with pytest.raises(web.WebError):
+        web.web_fetch(start + target.format(port=port))
+    assert "/reveal" not in hits
+    # an ordinary redirect still works
+    assert web.web_fetch(start + f"http://127.0.0.1:{port}/page") == "internal secret"

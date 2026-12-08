@@ -3133,7 +3133,7 @@ async function togglePw(id, btn) {
   const show = el.type === "password";
   if (show && !el.value && PW_PROVIDERS[id]) {
     try {
-      const r = await api(`/settings/api-keys/${PW_PROVIDERS[id]}/reveal`);
+      const r = await api(`/settings/api-keys/${PW_PROVIDERS[id]}/reveal`, {method: "POST"});
       if (r && r.value) { el.value = r.value; el.dataset.revealed = r.value; }
     } catch (e) { /* no stored key — nothing to reveal */ }
   }

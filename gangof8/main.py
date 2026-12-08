@@ -30,19 +30,26 @@ _STATIC = Path(__file__).parent / "static"
 
 @app.middleware("http")
 async def localhost_only(request: Request, call_next):
-    """Keep the local-control API off the network unless explicitly enabled."""
+    """Keep the local-control API off the network unless explicitly enabled,
+    and out of reach of other websites open in the user's browser."""
     client_host = request.client.host if request.client else None
+    refusal = None
     if not security.local_request_allowed(client_host):
-        return JSONResponse(
-            status_code=403,
-            content={"detail": "Gang of 8 accepts local requests only"},
-        )
+        refusal = "Gang of 8 accepts local requests only"
+    elif not (security.remote_access_allowed()
+              or security.addressed_locally(client_host, request.headers.get("host"))):
+        refusal = "open Gang of 8 at http://127.0.0.1 or http://localhost"
+    elif security.sent_by_another_site(request.method, request.headers):
+        refusal = "Gang of 8 does not accept requests from other websites"
+    if refusal:
+        return JSONResponse(status_code=403, content={"detail": refusal})
     return await call_next(request)
 
 
 def _require_sensitive_local(request: Request, action: str) -> None:
     client_host = request.client.host if request.client else None
-    if not security.sensitive_local_action_allowed(client_host):
+    if not (security.sensitive_local_action_allowed(client_host)
+            and security.addressed_locally(client_host, request.headers.get("host"))):
         raise HTTPException(
             status_code=403,
             detail=f"{action} requires a local request",
@@ -542,9 +549,7 @@ def open_file(body: OpenFileIn, request: Request) -> dict:
     """Open one of a session's written files with the OS default app. Guarded:
     the path MUST be one of the files the session actually wrote (its
     files_changed list), so this can never open an arbitrary file on disk."""
-    client_host = request.client.host if request.client else None
-    if not security.sensitive_local_action_allowed(client_host):
-        raise HTTPException(status_code=403, detail="opening local files requires a local request")
+    _require_sensitive_local(request, "opening local files")
     data = service.get(body.session_id)
     if data is None:
         raise HTTPException(status_code=404, detail="session not found")
@@ -927,10 +932,11 @@ def get_api_key(name: str) -> dict:
         raise HTTPException(status_code=404, detail=str(e))
 
 
-@app.get("/settings/api-keys/{name}/reveal")
+@app.post("/settings/api-keys/{name}/reveal")
 def reveal_api_key(name: str, request: Request) -> dict:
     """The full key value, fetched on demand by the dashboard's eye-reveal
-    (the app is localhost-only and the key is stored locally anyway)."""
+    (the app is localhost-only and the key is stored locally anyway). POST, so
+    nothing that merely follows a link or a redirect can reach it."""
     _require_sensitive_local(request, "revealing API keys")
     try:
         return service.reveal_api_key(name)

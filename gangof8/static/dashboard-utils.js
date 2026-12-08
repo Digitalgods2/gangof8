@@ -1,8 +1,13 @@
 // Shared dashboard primitives. Kept independent of screen-specific state so
 // the session, settings, and workspace views can evolve independently.
+// Quotes are escaped too: much of this text is model-written and lands inside
+// title="..." and class="...", where a bare quote could add an event handler.
+// Inside onclick="f('...')" the browser decodes it again before running it, so
+// pass only app-generated ids there and put anything else in a data- attribute.
 const esc = s => (s ?? "").toString()
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const escAttr = s => esc(s).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const escAttr = esc;
 const shortModel = m => (m || "").split("/").pop();
 const diffHtml = s => esc(s).split("\n").map(line => {
   const kind = line.startsWith("+") && !line.startsWith("+++") ? "add"
@@ -171,7 +176,7 @@ function goalOutcomeContext(session, goal) {
 // as a normal script and never enter this branch.
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    createLatestRequestGate, goalOutcomeContext, goalSessionIds,
+    createLatestRequestGate, esc, escAttr, goalOutcomeContext, goalSessionIds,
     goalRenderSignature, packageAttemptState, seatSettingsPatch,
   };
 }

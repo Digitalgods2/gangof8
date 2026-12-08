@@ -2,8 +2,8 @@
 
 ## December 8 safety assessment
 
-Four places where model-written code or a model seat reached further than the
-governance boundary allows, none of them needing an approval.
+Places where model-written code, a model seat or another website reached further
+than the governance boundary allows, none of them needing an approval.
 
 - **GO8-036 - The smoke test runs model-written JavaScript unconfined**
   - Status: fixed on 2026-12-08.
@@ -38,6 +38,30 @@ governance boundary allows, none of them needing an approval.
     folder to work on has no shell.
   - Remaining: a seat reviewing or authoring in a folder can still read files
     elsewhere on the disk, because Codex's sandbox restricts writes, not reads.
+
+- **GO8-040 - Any website open in the browser can use the local API**
+  - Status: fixed on 2026-12-08.
+  - Only the client address was checked, and every page in the user's browser
+    shares it. Another site could empty the active workspace with one POST,
+    frame the dashboard, or read a stored key through DNS rebinding.
+  - Resolution: the Host must be a loopback name unless remote mode is on, and
+    requests made by another site are refused in both modes. Key reveal is a
+    POST and, like opening a file, always needs a loopback Host.
+
+- **GO8-041 - `web_fetch` can be steered into internal services**
+  - Status: fixed on 2026-12-08.
+  - Only the first URL was checked. A redirect, a percent-encoded address or a
+    name that changed address after the check reached services on this machine.
+  - Resolution: every redirect is checked, and so is the address actually
+    connected to, before a request is sent. Shared (VPN) ranges are refused too.
+  - Remaining: behind a configured proxy the proxy makes the connection, so only
+    the URL checks apply.
+
+- **GO8-042 - Model-written text can run script in the dashboard**
+  - Status: fixed on 2026-12-08.
+  - `esc()` left quotes alone, so a package title placed in `title="..."` could
+    add an event handler with full access to the local API.
+  - Resolution: `esc()` escapes quotes as well, which covers every attribute.
 
 ## September 18 Escoffier PDF benchmark
 
