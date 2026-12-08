@@ -288,6 +288,9 @@ class ProposedAction(BaseModel):
     args: dict[str, str] = {}
     filename: str = ""
     content: str = ""
+    # Seats whose text is in these bytes. `role` cannot answer that: a delegated
+    # talent, a best-of-N winner and a repair all propose under a shared role.
+    authors: list[str] = []
     status: str = "proposed"  # proposed | awaiting_approval | approved | denied | executed | failed
     approval_id: Optional[str] = None
     result_path: Optional[str] = None
@@ -462,6 +465,8 @@ class FinalAnswer(BaseModel):
     assumptions: list[str] = []
     risks_unresolved: list[str] = []
     next_action: Optional[str] = None
+    authors: list[str] = []  # seats that wrote `answer`; empty for coordinator text
+    partial: bool = False    # no seat produced a usable answer; this is what was left
 
 
 class IntegrationProposal(BaseModel):
@@ -471,6 +476,7 @@ class IntegrationProposal(BaseModel):
     content: str
     rationale: str
     source_candidates: list[str] = []
+    author: str = ""  # the seat that wrote the merge
     status: str = "pending"  # pending | adopted | kept_winner
     # Who the merge competes against — so the human decides between two NAMED
     # options with their credentials, not "winner vs integration" in the abstract.
@@ -859,11 +865,13 @@ class Session(BaseModel):
     revision_api_contract: dict[str, list[str]] = {}
     revision_assertions: dict[str, list[str]] = {}
     acceptance_commands: list[str] = []
-    outcome: str = "pending"  # pending | succeeded | failed_verification | failed | cancelled
+    outcome: str = "pending"  # pending | succeeded | partial | failed_verification | failed | cancelled
     # A background worker owns a short-lived lease.  Store writes from a
     # superseded worker are rejected after restart/cancel/retry.
     worker_lease: str = ""
-    attachments: list[dict] = []  # [{id, name, kind}] folded into the task text
+    # [{id, name, kind}] folded into the task text; a long one adds
+    # {chars, parts: sandbox files holding the text past the prompt's excerpt}
+    attachments: list[dict] = []
     budgets: Budgets = Field(default_factory=Budgets)
     budgets_locked: bool = False  # True when caller supplied explicit budgets
     task: Task

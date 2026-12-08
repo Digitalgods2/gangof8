@@ -9,8 +9,10 @@ them:
     see pixels, so we surface the path and say so (honest, not silently broken)
 
 `attachment_context()` turns a list of upload ids into a context block appended
-to the task text. Each upload's record (incl. extracted text, capped) is stored
-as a sidecar JSON so a submit can fetch it by id.
+to the task text. Each upload's record (incl. its extracted text) is stored as a
+sidecar JSON so a submit can fetch it by id. Every prompt repeats the task text,
+so only the start of a long file goes there; `attachment_parts()` splits the rest
+into sandbox files a seat can read when it needs them.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from . import config
 from .models import short_id, utcnow
 
 _TEXT_EXTS = {
@@ -71,12 +74,16 @@ class UploadStore:
         blob.write_bytes(raw)
         kind = _kind(safe)
         text, note = self._extract(blob, kind, raw)
+        if len(text) > _MAX_TEXT_CHARS:
+            note = "; ".join(filter(None, [note, (
+                f"long file: models are given the first {_MAX_TEXT_CHARS:,} of "
+                f"{len(text):,} characters and can ask for the rest")]))
         record = {
             "id": uid, "name": safe, "kind": kind, "path": str(blob),
             "chars": len(text), "note": note, "created_at": utcnow(),
         }
         (self.dir / f"{uid}.json").write_text(
-            json.dumps({**record, "text": text[:_MAX_TEXT_CHARS]}, ensure_ascii=False),
+            json.dumps({**record, "text": text}, ensure_ascii=False),
             encoding="utf-8",
         )
         return record
@@ -110,6 +117,33 @@ class UploadStore:
         return "", ""
 
 
+def attachment_parts(rec: dict) -> list[tuple[str, str]]:
+    """The text past the prompt cap as (filename, text) parts, each small enough
+    for one read_file result."""
+    rest = (rec.get("text") or "")[_MAX_TEXT_CHARS:]
+    size = config.SKILL_RESULT_SANDBOX_MAX_CHARS
+    return [
+        (f"attachment_{rec['id']}_part{i + 2}.txt", rest[start:start + size])
+        for i, start in enumerate(range(0, len(rest), size))
+    ]
+
+
+def _cut_notice(rec: dict) -> str:
+    """Empty unless the prompt holds only the start of this file."""
+    total = rec.get("chars") or 0
+    if total <= _MAX_TEXT_CHARS:
+        return ""
+    names = [name for name, _ in attachment_parts(rec)]
+    return (
+        f"\n[CUT HERE: this is the first {_MAX_TEXT_CHARS:,} of {total:,} characters. "
+        + ("The rest continues, in order, in these files: " + ", ".join(names)
+           + ". Read one with a line 'SKILL: read_file <name>'. Read what the task "
+             "depends on before you answer" if names else
+           "The rest is not available")
+        + ", and never describe this excerpt as the whole file.]"
+    )
+
+
 def attachment_context(store: UploadStore, upload_ids: list[str]) -> str:
     """Build the context block appended to a task's text for its attachments."""
     blocks: list[str] = []
@@ -123,7 +157,8 @@ def attachment_context(store: UploadStore, upload_ids: list[str]) -> str:
                 f"text-only agents see only this note. Saved at {rec['path']}]"
             )
         elif (rec.get("text") or "").strip():
-            blocks.append(f"--- Attached {rec['kind']} file: {rec['name']} ---\n{rec['text']}")
+            blocks.append(f"--- Attached {rec['kind']} file: {rec['name']} ---\n"
+                          f"{rec['text'][:_MAX_TEXT_CHARS]}{_cut_notice(rec)}")
         else:
             blocks.append(f"[Attached {rec['kind']}: {rec['name']} — {rec.get('note') or 'no text extracted'}]")
     if not blocks:

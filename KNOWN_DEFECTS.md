@@ -77,6 +77,61 @@ than the governance boundary allows, none of them needing an approval.
     local and says so.
   - Remaining: remote mode still has no login of its own.
 
+- **GO8-045 - The model that wrote a result can review it**
+  - Status: fixed on 2026-12-08.
+  - The reviewer avoided only the lead. A delegated author, a best-of-N winner or
+    the seat that composed the answer could check its own work. A release with no
+    Claude or Codex on the panel shipped with the review skipped. An answer that
+    finished after a question to the user was never reviewed.
+  - Resolution: every write, edit and answer records who wrote it, and no author
+    reviews it. A seat that gives no verdict is replaced by the next one. A result
+    nobody checked says so.
+
+- **GO8-046 - Failed runs are recorded as succeeded**
+  - Status: fixed on 2026-12-08.
+  - This covered builds whose own tests failed, runs where every model failed, and
+    leftover fragments. Only the last test command counted.
+  - Resolution: the outcome is `failed_verification`, `failed` or `partial`, and
+    every current test command has to pass before delivery.
+
+- **GO8-047 - Saved files are cut short and deletions are lost**
+  - Status: fixed on 2026-12-08.
+  - A line such as `build:` in a Compose file or Makefile ended the file or ran as
+    a command. An edit with an empty replacement was dropped.
+  - Resolution: only `END_ARTIFACT` ends a file that has one, text inside a file is
+    never a command, and an empty replacement deletes.
+
+- **GO8-048 - Python tests cannot run**
+  - Status: fixed on 2026-12-08.
+  - `python -m pytest` was refused and plain `pytest` was not on the path.
+  - Resolution: both run on the app's own Python and see approved installs. A
+    missing pytest is reported as "could not run", not as a test failure.
+
+- **GO8-049 - Attachments are cut short and change the task type**
+  - Status: fixed on 2026-12-08.
+  - Text past 20,000 characters was dropped without a word. Words and filenames
+    inside an attachment turned a question about it into a coding task, which then
+    failed for writing no file.
+  - Resolution: the rest is readable in parts, and unread parts are listed. What
+    the user wants is read from their own words.
+
+- **GO8-050 - Follow-ups on finished builds reach no model**
+  - Status: fixed on 2026-12-08.
+  - A finished goal grants no more calls, so every seat was refused.
+  - Resolution: the follow-up uses its own budget.
+
+- **GO8-051 - Judges vote for themselves and ties reward length**
+  - Status: fixed on 2026-12-08.
+  - Resolution: with three or more candidates a judge's score and vote for its own
+    file are left out. Judges read the candidates in different orders. A tie is
+    settled by a content hash.
+
+- **GO8-052 - A sentence becomes the name of the PDF**
+  - Status: fixed on 2026-12-08.
+  - "Create a report about dogs and save it as dogs.pdf" asked for a file with that
+    whole sentence as its name, so the build could not succeed.
+  - Resolution: only a quoted or title-case name may contain spaces.
+
 ## September 18 Escoffier PDF benchmark
 
 The live benchmark (goal `g_05c762d2`, God mode, full council, Planned build)

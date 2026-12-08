@@ -108,12 +108,24 @@ to the API.
 Whichever route runs, **a seat that did not author the result reads it before
 delivery** — the file for a build, the composed answer for a question. This is a
 floor, not a routing profile and not a setting you have to find: a single-model
-run still gets a second pair of eyes.
+run still gets a second pair of eyes. Every seat whose text is in the file or
+answer counts as an author. If no other seat is enabled, or none gives a verdict,
+the result says it was not checked and cannot claim high confidence.
 
 A FAIL must be **confirmed by a second, different seat** before it can refuse
 delivery, so one reviewer's bad call cannot veto a good build, while a confirmed
 FAIL is not commentary. See `GANGOF8_REVIEW`, `GANGOF8_REVIEW_CONFIRM` and
 `GANGOF8_REVIEW_BLOCKS`.
+
+A run counts as `succeeded` only when its result is complete. Tests that ran and
+still fail stop delivery (`failed_verification`), a leftover fragment is
+`partial`, and a run where no model answered is `failed`.
+
+### Long attachments
+
+Models are given the first 20,000 characters of an attached text file. The rest
+is split into files they can read during the run. The composer says so when you
+attach the file, and the result lists any part that nobody read.
 
 ### Research provenance
 

@@ -277,7 +277,7 @@ def test_best_of_n_winner_restores_a_single_nested_goal_contract_path(tmp_path):
     store = LogStore(tmp_path / "data")
     session = SessionManager(store).create("build src/app.js", source="goal")
     session.required_files = ["src/app.js"]
-    loop._ship_winner(session, store, "app.js", "export const app = true;\n")
+    loop._ship_winner(session, store, "app.js", "export const app = true;\n", ["codex"])
     assert [a.filename for a in session.proposed_actions] == ["src/app.js", "src/app.js"]
 
 

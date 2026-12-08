@@ -272,10 +272,20 @@ def _any(words: list[str], lower: str) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", lower) for w in words)
 
 
+# One sentence that only asks. "Can you build ...?" is a request, so the polite
+# openers are left out, and so is anything followed by a second sentence.
+_PLAIN_QUESTION = re.compile(
+    r"\s*(?:what|why|who|whose|where|when|which|should|is|are|was|were|does|did|do|how)\b"
+    r"(?:[^.?!\r\n]|\.(?=\S))*\?\s*",
+    re.IGNORECASE,
+)
+
+
 def classify(text: str, role_agents: dict | None = None) -> Classification:
-    lower = text.lower()
+    # What the user WANTS is read from their own words. An attached contract that
+    # says "application" does not make a question about it a coding task.
     directive_text = text.split(_ATTACHMENTS_MARKER, 1)[0]
-    directive_lower = directive_text.lower()
+    lower = directive_lower = directive_text.lower()
     affirmative_lower = _INFORMATIONAL_EXECUTION.sub(
         " ", _affirmative_directive(directive_text)
     ).lower()
@@ -285,7 +295,8 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     # merely occur inside an attached implementation. An attached code file
     # paired with a revision/delivery verb is explicitly coding work even if
     # the directive also says to remove a bug or obsolete handler.
-    action = _any(ACTION_WORDS, affirmative_lower)
+    asks = bool(_PLAIN_QUESTION.fullmatch(directive_text))
+    action = not asks and _any(ACTION_WORDS, affirmative_lower)
     attached_code = bool(_ATTACHED_CODE_FILE.search(text))
     attachment_revision = attached_code and _any(
         _CODE_REVISION_WORDS, directive_lower
@@ -293,7 +304,7 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     # Read the deliverable format from the DIRECTIVE only. An attached PDF whose
     # extracted text is appended to the task must not be mistaken for a PDF the
     # run has to produce.
-    formats = deliverable_formats(directive_text)
+    formats = [] if asks else deliverable_formats(directive_text)
     # A declared non-text deliverable disarms the ambiguous code words. Without
     # this "compile a pdf of his recipes" is typed `code` off the word 'compile'
     # alone and the run ships a generator script instead of the book. A real
@@ -302,12 +313,12 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     ambiguous_code_only = bool(
         formats
         and not _any(_STRONG_CODE_WORDS, lower)
-        and not _EXECUTABLE_ARTIFACT.search(text)
+        and not _EXECUTABLE_ARTIFACT.search(directive_text)
         and not attached_code
     )
     code = not ambiguous_code_only and (
         _any(CODE_WORDS, lower)
-        or bool(_FILE_ARTIFACT.search(text))
+        or bool(_FILE_ARTIFACT.search(directive_text))
         or attached_code
     )
     execs = _any(EXEC_WORDS, affirmative_lower)
@@ -316,7 +327,10 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     content = _any(CONTENT_WORDS, lower)
     external_read = _any(EXTERNAL_READ_WORDS, directive_lower)
 
-    if attachment_revision:
+    if asks:
+        task_type = TaskType.question
+        notes.append("a plain question; the answer is the deliverable")
+    elif attachment_revision:
         task_type = TaskType.code
         notes.append("attached code artifact with explicit revision/delivery intent")
     elif action:
@@ -325,7 +339,8 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     elif code:
         task_type = TaskType.code
         notes.append(
-            "matched filename artifact" if _FILE_ARTIFACT.search(text) and not _any(CODE_WORDS, lower)
+            "matched filename artifact"
+            if _FILE_ARTIFACT.search(directive_text) and not _any(CODE_WORDS, lower)
             else "matched code words"
         )
     elif design:
@@ -348,7 +363,7 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     # it as code; otherwise downgrade to research so NO files are produced.
     analysis = _any(ANALYSIS_WORDS, lower)
     # an explicit file to produce, or a clear create/modify verb, keeps it code
-    wants_files = _any(MODIFY_WORDS, lower) or bool(_FILE_ARTIFACT.search(text))
+    wants_files = _any(MODIFY_WORDS, lower) or bool(_FILE_ARTIFACT.search(directive_text))
     if analysis and not wants_files and task_type in (TaskType.code, TaskType.design):
         task_type = TaskType.research
         notes.append("analysis/examination intent (no create/modify verb) — "
@@ -378,9 +393,9 @@ def classify(text: str, role_agents: dict | None = None) -> Classification:
     # it out of the game/runtime judging framing while still producing the file
     # (content is a produces_output type).
     if (content and task_type == TaskType.code
-            and _DOC_ARTIFACT.search(text)
+            and _DOC_ARTIFACT.search(directive_text)
             and not _any(_PROGRAMMING_SIGNALS, lower)
-            and not _EXECUTABLE_ARTIFACT.search(text)):
+            and not _EXECUTABLE_ARTIFACT.search(directive_text)):
         task_type = TaskType.content
         notes.append("writing task producing a prose document — treated as content")
 

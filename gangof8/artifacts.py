@@ -40,14 +40,20 @@ ARTIFACT_END_MARKER = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-# 'EDIT: <filename>' with conflict-marker-like OLD/NEW blocks. A frontier
+# One side of an EDIT. It can never contain another edit's opening marker, so a
+# malformed block is dropped alone instead of swallowing the edit after it.
+_EDIT_SIDE = r"(?:(?!\n[ \t]*<{7,}).)*?"
+
+# 'EDIT: <filename>' with conflict-marker-like OLD/NEW blocks. An empty NEW side
+# is a deletion. A frontier
 # reviewer proposing several edits in one reply commonly numbers and labels
 # them ("OLD/NEW EDIT 1:", "EDIT #2:") by echoing this file's own prompt
 # wording back — tolerate that prefix/suffix so a real, usable repair is never
 # silently discarded merely because the model counted its edits out loud.
 EDIT_MARKER = re.compile(
-    r"^[ \t]*(?:\*\*)?(?:OLD/NEW[ \t]+)?EDIT(?:\*\*)?[ \t]*(?:#?\d+)?[ \t]*:[ \t]*(?P<file>.+?)[ \t]*\n"
-    r"[ \t]*<{7,}[^\n]*\n(?P<old>.*?)\n[ \t]*={7,}[^\n]*\n(?P<new>.*?)\n[ \t]*>{7,}[^\n]*",
+    r"^[ \t]*(?:\*\*)?(?:OLD/NEW[ \t]+)?EDIT(?:\*\*)?[ \t]*(?:#?\d+)?[ \t]*:[ \t]*(?P<file>[^\r\n]+?)[ \t]*\n"
+    r"[ \t]*<{7,}[^\n]*\n(?:(?P<old>" + _EDIT_SIDE + r")\n)??[ \t]*={7,}[^\n]*\n"
+    r"(?:(?P<new>" + _EDIT_SIDE + r")\n)??[ \t]*>{7,}[^\n]*",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 
@@ -61,11 +67,11 @@ EDIT_MARKER = re.compile(
 # though every section was still unambiguous.
 FENCED_EDIT_MARKER = re.compile(
     r"^[ \t]*(?:={3,}[ \t]*)?(?:\*\*)?(?:OLD/NEW[ \t]+)?EDIT(?:\*\*)?[ \t]*(?:#?\d+)?[ \t]*:[ \t]*"
-    r"(?P<file>.+?)(?:[ \t]+={3,})?[ \t]*\r?\n(?:[ \t]*\r?\n)*"
+    r"(?P<file>[^\r\n]+?)(?:[ \t]+={3,})?[ \t]*\r?\n(?:[ \t]*\r?\n)*"
     r"[ \t]*(?:\*\*)?OLD(?:\*\*)?[ \t]*:[ \t]*\r?\n(?:[ \t]*\r?\n)*"
     r"[ \t]*```[^\r\n]*\r?\n(?P<old>.*?)\r?\n[ \t]*```[ \t]*\r?\n(?:[ \t]*\r?\n)*"
     r"[ \t]*(?:\*\*)?NEW(?:\*\*)?[ \t]*:[ \t]*\r?\n(?:[ \t]*\r?\n)*"
-    r"[ \t]*```[^\r\n]*\r?\n(?P<new>.*?)\r?\n[ \t]*```[ \t]*",
+    r"[ \t]*```[^\r\n]*\r?\n(?:(?P<new>.*?)\r?\n)??[ \t]*```[ \t]*",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 
@@ -76,11 +82,11 @@ FENCED_EDIT_MARKER = re.compile(
 OUTER_FENCED_EDIT_MARKER = re.compile(
     r"^[ \t]*```[^\r\n]*\r?\n"
     r"[ \t]*(?:={3,}[ \t]*)?(?:\*\*)?(?:OLD/NEW[ \t]+)?(?:EDIT|FILE)(?:\*\*)?[ \t]*(?:#?\d+)?[ \t]*:[ \t]*"
-    r"(?P<file>.+?)(?:[ \t]+={3,})?[ \t]*\r?\n(?:[ \t]*\r?\n)*"
+    r"(?P<file>[^\r\n]+?)(?:[ \t]+={3,})?[ \t]*\r?\n(?:[ \t]*\r?\n)*"
     r"[ \t]*(?:\*\*)?OLD(?:\*\*)?[ \t]*:[ \t]*\r?\n(?:[ \t]*\r?\n)*"
     r"(?P<old>.*?)\r?\n"
     r"[ \t]*(?:\*\*)?NEW(?:\*\*)?[ \t]*:[ \t]*\r?\n(?:[ \t]*\r?\n)*"
-    r"(?P<new>.*?)\r?\n[ \t]*```[ \t]*",
+    r"(?:(?P<new>.*?)\r?\n)??[ \t]*```[ \t]*",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 
@@ -121,13 +127,14 @@ PROMOTE_MARKER = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-# Any block start bounds ARTIFACT content so later EDIT/RUNTESTS/PROMOTE blocks
-# are not swallowed into the file body. A colon is required so ordinary prose in
-# a file body is not mistaken for a block boundary.
+# Any block start bounds an ARTIFACT that has no END_ARTIFACT, so later
+# EDIT/RUNTESTS/PROMOTE blocks are not swallowed into the file body. Upper case
+# only: 'build:', 'install:' and 'edit:' are ordinary lines in Compose files,
+# Makefiles, CI configs and object literals, and used to cut those files short.
 BLOCK_START = re.compile(
     r"^[ \t]*(?:={3,}[ \t]*)?(?:\*\*)?(?:OLD/NEW[ \t]+)?"
     r"(?:ARTIFACT|EDIT(?:[ \t]*#?\d+)?|RUN_?TESTS|BUILD|INSTALL|PROMOTE)(?:\*\*)?[ \t]*:",
-    re.IGNORECASE | re.MULTILINE,
+    re.MULTILINE,
 )
 
 # A codifier can return an ARTIFACT header inside the replacement side of an
@@ -172,17 +179,29 @@ def canonical_protocol_filename(raw: str) -> str:
 
 def parse_proposals(sid: str, text: str, role: Role = Role.implementer) -> list[ProposedAction]:
     """Parse marker blocks into ProposedActions in document order."""
-    starts = sorted(m.start() for m in BLOCK_START.finditer(text))
-
-    ends = sorted(m.start() for m in ARTIFACT_END_MARKER.finditer(text))
+    edits = [m for marker in (EDIT_MARKER, FENCED_EDIT_MARKER, OUTER_FENCED_EDIT_MARKER)
+             for m in marker.finditer(text)]
+    headers = [m for m in ARTIFACT_MARKER.finditer(text)
+               if not any(e.start() < m.start() < e.end() for e in edits)]
+    starts = [m.start() for m in BLOCK_START.finditer(text)]
+    ends = [m.start() for m in ARTIFACT_END_MARKER.finditer(text)]
 
     def content_end(after: int) -> int:
-        boundaries = [s for s in starts if s > after]
-        boundaries.extend(e for e in ends if e > after)
-        return min(boundaries) if boundaries else len(text)
+        """END_ARTIFACT alone closes a file; everything before it is the file.
+        Only a body with no terminator of its own stops at the next block."""
+        limit = min((m.start() for m in headers if m.start() >= after), default=len(text))
+        end = min((e for e in ends if after <= e < limit), default=None)
+        if end is not None:
+            return end
+        return min((s for s in starts if after <= s < limit), default=limit)
+
+    bodies = [(m.end(), content_end(m.end())) for m in headers]
+
+    def inside_file(position: int) -> bool:
+        return any(start <= position < end for start, end in bodies)
 
     found: list[tuple[int, ProposedAction]] = []
-    for m in ARTIFACT_MARKER.finditer(text):
+    for m, (body_start, body_end) in zip(headers, bodies):
         fn = canonical_protocol_filename(m.group(1))
         if not fn:
             continue
@@ -193,37 +212,27 @@ def parse_proposals(sid: str, text: str, role: Role = Role.implementer) -> list[
         from pathlib import Path
         if Path(fn).suffix.lower() in _BINARY_ARTIFACT_SUFFIXES:
             continue
-        body = clean_artifact_body(text[m.end():content_end(m.end())], fn)
+        body = clean_artifact_body(text[body_start:body_end], fn)
         found.append((m.start(), ProposedAction(
             session_id=sid, kind="write_file", role=role,
             filename=fn, content=body, args={"filename": fn, "content": body})))
-    for m in EDIT_MARKER.finditer(text):
+    for m in edits:
         fn = canonical_protocol_filename(m.group("file"))
-        if not fn:
+        if not fn or inside_file(m.start()):
             continue
         found.append((m.start(), ProposedAction(
             session_id=sid, kind="edit_file", role=role, filename=fn,
-            args={"filename": fn, "old": m.group("old"), "new": m.group("new")})))
-    for m in FENCED_EDIT_MARKER.finditer(text):
-        fn = canonical_protocol_filename(m.group("file"))
-        if not fn:
-            continue
-        found.append((m.start(), ProposedAction(
-            session_id=sid, kind="edit_file", role=role, filename=fn,
-            args={"filename": fn, "old": m.group("old"), "new": m.group("new")})))
-    for m in OUTER_FENCED_EDIT_MARKER.finditer(text):
-        fn = canonical_protocol_filename(m.group("file"))
-        if not fn:
-            continue
-        found.append((m.start(), ProposedAction(
-            session_id=sid, kind="edit_file", role=role, filename=fn,
-            args={"filename": fn, "old": m.group("old"), "new": m.group("new")})))
+            args={"filename": fn, "old": m.group("old") or "", "new": m.group("new") or ""})))
     for m in RUNTESTS_MARKER.finditer(text):
+        if inside_file(m.start()):
+            continue
         cmd = (m.group("cmd") or "").strip()
         found.append((m.start(), ProposedAction(
             session_id=sid, kind="run_tests", role=role,
             filename=cmd or "pytest -q", args={"command": cmd})))
     for m in INSTALL_MARKER.finditer(text):
+        if inside_file(m.start()):
+            continue
         packages = ", ".join(
             p.strip() for p in (m.group("packages") or "").split(",") if p.strip())
         if not packages:
@@ -233,6 +242,8 @@ def parse_proposals(sid: str, text: str, role: Role = Role.implementer) -> list[
             # the package list IS the identity: it is what the approval card shows
             filename=packages, args={"packages": packages})))
     for m in BUILD_MARKER.finditer(text):
+        if inside_file(m.start()):
+            continue
         cmd = (m.group("cmd") or "").strip()
         produces = [f for f in (canonical_protocol_filename(p)
                                 for p in (m.group("produces") or "").split(",")) if f]
@@ -243,6 +254,8 @@ def parse_proposals(sid: str, text: str, role: Role = Role.implementer) -> list[
             # the command IS the identity: it is what the approval card shows
             filename=cmd, args={"command": cmd, "produces": ",".join(produces)})))
     for m in PROMOTE_MARKER.finditer(text):
+        if inside_file(m.start()):
+            continue
         fn = canonical_protocol_filename(m.group("file"))
         if not fn:
             continue

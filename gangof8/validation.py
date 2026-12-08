@@ -183,11 +183,17 @@ def approved_test_argv(command: str) -> list[str]:
         raise ValidationCommandError(
             "RUNTESTS must invoke an approved direct test tool, not a shell or arbitrary executable"
         )
+    if program == "pytest":
+        # A virtual environment's pytest is rarely on PATH, and one that is may
+        # belong to another Python.
+        return [sys.executable, "-m", "pytest", *args[1:]]
     if program.startswith("python") or program in {"py", "py.exe"}:
+        if args[1:3] in (["-m", "pytest"], ["-m", "unittest"]):
+            return [sys.executable, *args[1:]]
         if any(arg in {"-c", "-m", "--command"} for arg in args[1:]):
-            # ``python -m py_compile`` is handled by static_check_argv.  A user
-            # may still approve pytest directly, which is clearer in the card.
-            raise ValidationCommandError("use pytest directly; python -c/-m is not allowed in RUNTESTS")
+            raise ValidationCommandError(
+                "only 'python -m pytest', 'python -m unittest' or a script is allowed; "
+                "python -c and other -m modules are not")
         return [sys.executable, *args[1:]]
     # Resolve the approved NAME on PATH, never the path the model typed: a
     # file merely named node(.exe) elsewhere on disk is not the approved tool.

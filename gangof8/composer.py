@@ -148,12 +148,16 @@ def _extract_json(text: str) -> Optional[dict]:
 def fallback_final(session: Session, note: str) -> FinalAnswer:
     """Deterministic low-confidence partial answer built from what the
     session has — used whenever the summarizer can't produce a clean one."""
-    last = session.contributions[-1].content if session.contributions else "(no contributions)"
+    last = next((c for c in reversed(session.contributions)
+                 if c.agent not in ("user", "system")), None)
     return FinalAnswer(
-        answer=f"Partial result ({note}): {last[:800]}",
+        answer=(f"Partial result ({note}): {last.content[:800]}" if last
+                else f"No model produced an answer ({note})."),
         confidence="low",
         assumptions=[],
         risks_unresolved=list(session.unresolved),
+        authors=[last.agent] if last else [],
+        partial=True,
     )
 
 
@@ -271,6 +275,7 @@ def compose(session: Session, council: Council, call: AgentCall) -> FinalAnswer:
 
     final = parse_final(session, contribution.content) or _accept_prose(session, contribution.content)
     if final:
+        final.authors = [contribution.agent]
         return final
 
     retry, member = _summarize(
@@ -282,11 +287,11 @@ def compose(session: Session, council: Council, call: AgentCall) -> FinalAnswer:
         member)
     if retry is None:
         return fallback_final(session, "unparseable output, retry unavailable")
-    return (
-        parse_final(session, retry.content)
-        or _accept_prose(session, retry.content)
-        or fallback_final(session, "summarizer returned unparseable output twice")
-    )
+    final = parse_final(session, retry.content) or _accept_prose(session, retry.content)
+    if final:
+        final.authors = [retry.agent]
+        return final
+    return fallback_final(session, "summarizer returned unparseable output twice")
 
 
 def _accept_prose(session: Session, content: str) -> Optional[FinalAnswer]:

@@ -377,9 +377,15 @@ def _run_tests(session: Session, action: ProposedAction, data_dir: Path) -> str:
             argv = validation.static_check_argv(cmd, cwd)
         except validation.ValidationCommandError:
             argv = validation.approved_test_argv(cmd)
-        return validation.run(argv, cwd, config.RUN_TESTS_TIMEOUT, config.RUN_TESTS_OUTPUT_MAX_CHARS)
+        result = validation.run(
+            argv, cwd, config.RUN_TESTS_TIMEOUT, config.RUN_TESTS_OUTPUT_MAX_CHARS,
+            env=build_env(session, data_dir))
     except validation.ValidationCommandError as e:
         raise ExecutionError(str(e)) from e
+    if result.returncode and "No module named pytest" in result.stderr:
+        # Nothing was tested, so this is not a test failure.
+        raise ExecutionError("pytest is not installed here; propose 'INSTALL: pytest' first")
+    return result
 
 
 def session_deps_dir(session: Session, data_dir: Path) -> Path:

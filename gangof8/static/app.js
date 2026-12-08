@@ -1210,6 +1210,13 @@ const STATUS_WORDS = {
   not_started: "not released yet", failed_verification: "verification failed",
   released: "released", denied: "release denied",
 };
+
+// A finished run is only "done" when its result was complete and checked.
+function sessionStatusWords(s) {
+  if (s.outcome === "failed_verification") return "failed verification";
+  if (s.status === "done" && s.outcome === "partial") return "partial result";
+  return humanStatus(s.status);
+}
 function humanStatus(st) {
   return STATUS_WORDS[st] || String(st || "").replaceAll("_", " ");
 }
@@ -1681,7 +1688,7 @@ async function refresh() {
       <button class="trash" title="Delete this session" onclick="deleteSession('${s.session_id}', event)">🗑</button>
       <div class="text">${esc(s.task_text) || "(no text)"}</div>
       <div class="meta">
-        <span class="pill ${esc(s.status)}">${esc(humanStatus(s.status))}</span>
+        <span class="pill ${esc(s.status)}">${esc(sessionStatusWords(s))}</span>
         ${s.pending_approvals ? `<span class="pill awaiting_approval">${s.pending_approvals} approval</span>` : ""}
         ${s.pending_inputs ? `<span class="pill awaiting_input">${s.pending_inputs} question</span>` : ""}
         <span>${esc(s.session_id)}</span>
@@ -2275,10 +2282,14 @@ function runStatusBrief(s, goal, events) {
     } else {
       headline = s.outcome === "succeeded"
         ? "This standalone run finished successfully."
-        : "This run finished, but its recorded outcome was not successful.";
+        : s.outcome === "partial"
+          ? "This run ended with a partial result: no model wrote a complete final answer."
+          : "This run finished, but its recorded outcome was not successful.";
     }
   } else if (s.status === "failed") {
-    headline = "This run stopped after failing verification; it was not delivered as a success.";
+    headline = s.outcome === "failed_verification"
+      ? "This run stopped after failing verification; it was not delivered as a success."
+      : "This run failed before it produced a usable result.";
   } else if (s.status === "cancelled") {
     headline = "This run was cancelled and is no longer doing work.";
   }
@@ -2434,9 +2445,7 @@ function renderDetail(s) {
     ? packageAttemptState(s, parentGoal, _sessionsCache) : null;
   const retryRunning = !!(attemptState?.isHistorical && currentPackage &&
     !TERMINAL_STATES.has(currentPackage.session_status || currentPackage.status));
-  const taskStatusLabel = retryRunning
-    ? `historical ${verificationFailed ? "failed verification" : humanStatus(s.status)}`
-    : (verificationFailed ? "failed verification" : humanStatus(s.status));
+  const taskStatusLabel = `${retryRunning ? "historical " : ""}${sessionStatusWords(s)}`;
   const attemptMeta = attemptState?.total
     ? `attempt ${attemptState.selectedNumber || "?"} of ${attemptState.total}` : "";
 

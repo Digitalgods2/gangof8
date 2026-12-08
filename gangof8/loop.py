@@ -31,7 +31,7 @@ from .artifacts import (
     parse_proposals as _parse_proposals_impl,
     strip_code_fence as _strip_code_fence,
 )
-from .classifier import binary_format_of, classify
+from .classifier import _ATTACHMENTS_MARKER, binary_format_of, classify
 from .composer import compose, fallback_final, parse_final
 from .executor import CapabilityContractError, ExecutionError
 from .governance import ApprovalRequired, BudgetExceeded, Governance
@@ -99,6 +99,13 @@ _PROPOSAL_KINDS = {"write_file", "edit_file", "run_tests", "stage", "promote"}
 def _execution_task(session: Session) -> str:
     """The raw request plus the stable Outcome Contract used by every seat."""
     return execution_text(session.task.text, session.outcome_contract)
+
+
+def _requested_names_text(session: Session) -> str:
+    """Where the user can name an output: their own words and the contract's
+    deliverables. A filename inside an attached document is not a request."""
+    directive = (session.task.text or "").split(_ATTACHMENTS_MARKER, 1)[0]
+    return "\n".join([directive, *map(str, (session.outcome_contract or {}).get("deliverables") or [])])
 
 
 def _has_proposals(session: Session) -> bool:
@@ -465,7 +472,14 @@ def _agent_call(
                 + (f" (cap {cap} with {reserve} reserved for composition)" if reserve else "")
             )
         goal_store = getattr(store, "goal_store", None)
-        if session.goal_id and goal_store is not None:
+        spends_goal_budget = bool(session.goal_id and goal_store is not None)
+        if spends_goal_budget and session.task.source == "followup":
+            # A finished goal grants no more calls, so a question about it was
+            # refused every model. It runs on the follow-up's own budget.
+            goal = goal_store.get(session.goal_id)
+            spends_goal_budget = bool(
+                goal and goal.status not in {"completed", "failed", "cancelled"})
+        if spends_goal_budget:
             reservation = goal_store.reserve_model_call(
                 session.goal_id,
                 session_id=session.session_id,
@@ -994,14 +1008,18 @@ def _ensure_session_materialization_plan(session: Session) -> None:
     formats = list(session.classification.deliverable_formats or [])
     if not formats:
         return
-    contract_text = _execution_task(session)
+    contract_text = _requested_names_text(session)
     named: list[str] = []
     for fmt in formats:
-        pattern = re.compile(
-            rf"(?<![\w./\\-])([A-Za-z0-9_][A-Za-z0-9_./\\ -]*\.{re.escape(fmt)})(?!\w)",
-            re.IGNORECASE,
+        # Only quotes, or a Capitalised Title after "named"/"called"/"as", can
+        # put a space in a filename. Otherwise the sentence became the name.
+        ext = re.escape(fmt)
+        match = (
+            re.search(rf"[\"'`“]([\w][\w./\\ -]*\.(?i:{ext}))[\"'`”]", contract_text)
+            or re.search(rf"\b(?i:named|called|titled|as)\s+((?:[A-Z0-9][\w-]* )+"
+                         rf"[A-Z0-9][\w-]*\.(?i:{ext}))(?!\w)", contract_text)
+            or re.search(rf"(?<![\w./\\-])(\w[\w./\\-]*\.(?i:{ext}))(?!\w)", contract_text)
         )
-        match = pattern.search(contract_text)
         if match:
             named.append(match.group(1).strip().replace("\\", "/"))
     outputs = list(dict.fromkeys(named))
@@ -1214,10 +1232,27 @@ def _maybe_ask_intent(
     return True
 
 
+def _file_authors(session: Session) -> list[str]:
+    """Every seat whose text is in the files as they now stand.
+
+    Replayed in order, because a full rewrite replaces the earlier authors while
+    an edit joins them."""
+    by_file: dict[str, list[str]] = {}
+    for action in session.proposed_actions:
+        if action.role == Role.panelist or action.status != "executed":
+            continue
+        name = action.filename.replace("\\", "/")
+        if action.kind == "write_file":
+            by_file[name] = list(action.authors)
+        elif action.kind == "edit_file":
+            by_file.setdefault(name, []).extend(action.authors)
+    return list(dict.fromkeys(a for names in by_file.values() for a in names if a))
+
+
 def _review_seats(session: Session, council: Council, registry: AgentRegistry,
-                  author: str) -> list[CouncilMember]:
+                  authors: list[str]) -> list[CouncilMember]:
     """Seats that may CHECK the deliverable, best first: registered models that
-    did not author it.
+    wrote none of it.
 
     Ordered by the roles the user already mapped for checking (critic,
     fact_validator, red_team, ...) so an existing Settings role mapping decides
@@ -1232,15 +1267,15 @@ def _review_seats(session: Session, council: Council, registry: AgentRegistry,
     ordered: list[str] = []
     for role_name in config.REVIEW_ROLE_PREFERENCE:
         agent = by_role.get(role_name)
-        if agent and agent != author and agent in names and agent not in ordered:
+        if agent and agent not in authors and agent in names and agent not in ordered:
             ordered.append(agent)
     for member in council.members:
         agent = member.agent
-        if (agent and agent != author and agent in names
+        if (agent and agent not in authors and agent in names
                 and agent != "system" and agent not in ordered):
             ordered.append(agent)
     for name in sorted(names):
-        if name != author and name not in ordered:
+        if name not in authors and name not in ordered:
             ordered.append(name)
     return [CouncilMember(role=Role.critic, agent=a, active=True) for a in ordered]
 
@@ -1309,29 +1344,46 @@ def _review_deliverable(
         subject = "answer"
     if not files:
         return
-    author = next((c.agent for c in reversed(session.contributions)
-                   if c.role in (Role.lead, Role.implementer) and c.agent), "the author")
-    candidates = _review_seats(session, council, registry, author)
+    lead_agent = next((c.agent for c in reversed(session.contributions)
+                       if c.role in (Role.lead, Role.implementer) and c.agent), "")
+    authors = (_file_authors(session) if subject == "files"
+               else list(session.final.authors) if session.final else [])
+    if not authors and lead_agent:
+        authors = [lead_agent]  # sessions saved before authorship was recorded
+    author = ", ".join(authors) or "the author"
+    candidates = _review_seats(session, council, registry, authors)
+    if subject == "answer":
+        # The lead supplied the substance a summarizer condensed, so it checks
+        # that text only when nobody further from it is enabled.
+        candidates.sort(key=lambda member: member.agent == lead_agent)
     if not candidates:
         # A single-model installation genuinely cannot check itself. Say so
         # rather than pretending a review happened.
-        session.review = {"verdict": "skipped", "reason": "no second model is enabled"}
+        reason = ("every enabled model helped write it" if len(authors) > 1
+                  else "no second model is enabled")
+        session.review = {"verdict": "skipped", "reason": reason, "author": author}
         store.log_event(session.session_id, "review_skipped",
-                        {"reason": "no second model is enabled", "author": author})
+                        {"reason": reason, "author": author})
         return
     prompt = rounds.deliverable_review_prompt(session, files, author)
     # A transient upstream failure on ONE seat must not silently drop the check
     # when four other models are enabled and idle. Live: glm returned a truncated
     # HTTP payload and the whole review vanished. Try the next eligible seat.
-    reply = None
+    verdict, findings = "", []
     reviewer = None
     failures: list[str] = []
     for candidate in candidates[:config.REVIEW_SEAT_ATTEMPTS]:
         try:
             reply = _agent_call(session, registry, store, candidate, prompt,
                                 timeout_s=config.REVIEW_TIMEOUT or None)
-            reviewer = candidate
-            break
+            verdict, findings = rounds.parse_review(reply.content)
+            if verdict:
+                reviewer = candidate
+                break
+            # A reply with no verdict checked nothing: ask the next seat.
+            failures.append(f"{candidate.agent}: gave no verdict")
+            store.log_event(session.session_id, "review_seat_failed",
+                            {"reviewer": candidate.agent, "reason": "gave no verdict"})
         except (AgentError, AgentInputRequired) as e:
             failures.append(f"{candidate.agent}: {str(e)[:120]}")
             store.log_event(session.session_id, "review_seat_failed",
@@ -1339,14 +1391,13 @@ def _review_deliverable(
         except BudgetExceeded as e:
             failures.append(f"{candidate.agent}: {str(e)[:120]}")
             break
-    if reply is None or reviewer is None:
-        session.review = {"verdict": "skipped",
+    if reviewer is None:
+        session.review = {"verdict": "skipped", "author": author,
                           "reason": "; ".join(failures)[:400] or "no reviewer answered"}
         store.log_event(session.session_id, "review_skipped",
                         {"reason": "; ".join(failures)[:300]})
         return
-    verdict, findings = rounds.parse_review(reply.content)
-    session.review = {"verdict": verdict or "no_verdict", "reviewer": reviewer.agent,
+    session.review = {"verdict": verdict, "reviewer": reviewer.agent,
                       "author": author, "findings": findings, "subject": subject,
                       "files": [name for name, _ in files]}
     store.log_event(session.session_id, "deliverable_reviewed", session.review)
@@ -1389,17 +1440,20 @@ def _confirm_review_failure(
         except BudgetExceeded:
             break
         verdict, findings = rounds.parse_review(reply.content)
+        if not verdict:
+            store.log_event(session.session_id, "review_seat_failed",
+                            {"reviewer": candidate.agent, "reason": "gave no verdict"})
+            continue
         agreed = verdict == "fail"
         session.review["confirmer"] = candidate.agent
-        session.review["confirmer_verdict"] = verdict or "no_verdict"
+        session.review["confirmer_verdict"] = verdict
         if agreed:
             for finding in findings or []:
                 note = f"independent review ({candidate.agent}): {finding}"
                 if note not in session.unresolved:
                     session.unresolved.append(note)
         store.log_event(session.session_id, "review_failure_confirmation",
-                        {"confirmer": candidate.agent,
-                         "verdict": verdict or "no_verdict", "agreed": agreed})
+                        {"confirmer": candidate.agent, "verdict": verdict, "agreed": agreed})
         return agreed
     # Nobody else answered; the one verdict that exists is the one we have.
     return True
@@ -2621,7 +2675,8 @@ def _resolve_one_delegation(
         # human's gate). CONSULT stays pure advice — no capture.
         captured: list[ProposedAction] = []
         if kind == "delegate":
-            captured = [a for a in _parse_proposals(sid, answer.content, role=role)
+            captured = [a for a in _parse_proposals(sid, answer.content, role=role,
+                                                    author=answer.agent)
                         if a.kind in ("write_file", "edit_file", "run_tests")]
             if captured:
                 with _SESSION_LOCK:
@@ -2981,7 +3036,9 @@ def _resolve_skill_requests(
                         # a council-authored draft must be reviewable WHOLE —
                         # the 2k window starved the lead on its own drafts
                         cap_chars = config.SKILL_RESULT_SANDBOX_MAX_CHARS
-                results.append(f"SKILL {name} '{arg}' result:\n{out[:cap_chars]}")
+                cut = (f"\n[CUT HERE: first {cap_chars:,} of {len(out):,} characters]"
+                       if len(out) > cap_chars else "")
+                results.append(f"SKILL {name} '{arg}' result:\n{out[:cap_chars]}{cut}")
             except ExecutionError as e:
                 _record_action_execution_failure(session, action, e)
                 with _SESSION_LOCK:
@@ -3047,6 +3104,7 @@ def _synthesis_final(session: Session) -> Optional[FinalAnswer]:
         confidence=_council_confidence(session) if had_panel else "medium",
         assumptions=[],
         risks_unresolved=list(session.unresolved),
+        authors=[synth.agent],
     )
 
 
@@ -3201,7 +3259,8 @@ def _capture_panel_artifacts(
     list) — they never count as the delivery itself (_has_proposals excludes
     the panelist role), so materialization/salvage still guard the pipeline."""
     captured = False
-    for a in _parse_proposals(session.session_id, content, role=Role.panelist):
+    for a in _parse_proposals(session.session_id, content, role=Role.panelist,
+                              author=member.agent):
         if a.kind in {"install_deps", "build_artifact"}:
             plan = session.materialization_plan
             if (session.collaboration_mode != "build_team" or not plan
@@ -3593,7 +3652,7 @@ def _run_in_place_revision(
     authored = lead_call(author, prompt)
     authored = _resolve_skill_requests(session, author, prompt, authored, call, governance, store,
                                        recall=lead_call)
-    actions = [a for a in _parse_proposals(sid, authored.content)
+    actions = [a for a in _parse_proposals(sid, authored.content, author=authored.agent)
                if a.kind == "edit_file" and a.filename.replace("\\", "/") in targets]
     if not actions:
         raise AgentError("revision author supplied no surgical EDIT for the declared target")
@@ -3639,7 +3698,8 @@ def _run_in_place_revision(
         repaired = lead_call(author, repair_prompt)
         repaired = _resolve_skill_requests(session, author, repair_prompt, repaired, call, governance,
                                            store, recall=lead_call)
-        repair_actions = [a for a in _parse_proposals(sid, repaired.content)
+        repair_actions = [a for a in _parse_proposals(sid, repaired.content,
+                                                      author=repaired.agent)
                           if a.kind == "edit_file" and a.filename.replace("\\", "/") in targets]
         if not repair_actions:
             raise AgentError("revision author did not address the review finding with an EDIT")
@@ -3971,7 +4031,8 @@ def _capture_collaboration_standby(
         return
     allowed = set(baseline)
     writes = [
-        action for action in _parse_proposals(session.session_id, content)
+        action for action in _parse_proposals(session.session_id, content,
+                                              author=member.agent)
         if (action.kind == "write_file"
             and action.filename.replace("\\", "/") in allowed
             and (action.content or "").strip())
@@ -4347,7 +4408,7 @@ def _repair_package_baseline_preflight(
         )
         if attempt is None:
             continue
-        _replace_package_baseline(session, repaired, store)
+        _replace_package_baseline(session, repaired, store, reply.agent)
         recovery.finish_repair(
             session, attempt, verified=True, changed_files=repaired.keys(),
         )
@@ -4371,7 +4432,7 @@ def _repair_package_baseline_preflight(
 
 
 def _replace_package_baseline(
-    session: Session, integrated: dict[str, str], store: LogStore,
+    session: Session, integrated: dict[str, str], store: LogStore, author: str,
 ) -> None:
     replaced: list[str] = []
     for filename, content in integrated.items():
@@ -4384,6 +4445,8 @@ def _replace_package_baseline(
         )
         if action is None:
             continue
+        if content != action.content:
+            action.authors = [author]
         action.content = content
         action.args["content"] = content
         replaced.append(filename)
@@ -4597,7 +4660,7 @@ def _run_package_collaboration(
         )
         store.save_session(session)
         return
-    _replace_package_baseline(session, writes, store)
+    _replace_package_baseline(session, writes, store, integrated_reply.agent)
     session.collaboration_integration_status = "integrated"
     session.phase = "integrated"
     store.log_event(
@@ -4697,7 +4760,7 @@ def _adopt_owned_package_artifacts(
             )
         proposals.append(ProposedAction(
             session_id=session.session_id, kind="write_file", role=Role.implementer,
-            filename=filename, content=content,
+            filename=filename, content=content, authors=[draft_agent],
             args={"filename": filename, "content": content},
         ))
         adopted.append(filename)
@@ -4831,7 +4894,7 @@ def _synthesis_escalation_seat(
     if registry is None or not callable(getattr(registry, "names", None)):
         return None
     health = getattr(registry, "health", None)
-    for candidate in _review_seats(session, council, registry, stubbed):
+    for candidate in _review_seats(session, council, registry, [stubbed]):
         if not candidate.agent or candidate.agent == stubbed:
             continue
         if health is not None and health.is_unavailable(candidate.agent):
@@ -6310,6 +6373,23 @@ def _deliberate(
         store.save_session(session)
         return session
 
+    # The file runs, but its own tests do not pass. That is a known failure, not
+    # an unresolved risk to mention beside a success.
+    failed_runs = [a for a in _failing_tests(session) if a.status == "executed"]
+    if failed_runs:
+        commands = ", ".join(dict.fromkeys(f"`{a.filename}`" for a in failed_runs))
+        store.log_event(sid, "failing_tests_blocked_delivery",
+                        {"commands": [a.filename for a in failed_runs]})
+        session.stop_reason = "tests failed; no file was delivered"
+        return _finish_undelivered(
+            session, manager, store,
+            f"The tests for this work still fail ({commands}), so it was NOT "
+            "delivered and this is not reported as a success. The files are still "
+            "in the session sandbox.\n\n"
+            + (_tests_failed(failed_runs[-1]) or "")[-1500:],
+            "Reply with how to proceed, or rerun the task.",
+        )
+
     # Deterministic gates have passed. Before ANY of it crosses into the user's
     # folder, one model that did not write it reads it — the "one to do, one to
     # check" floor, on every route. Runs before the promote so its verdict is
@@ -6335,29 +6415,17 @@ def _deliberate(
         store.log_event(sid, "review_blocked_delivery",
                         {"reviewer": reviewer, "confirmer": confirmer,
                          "findings": review.get("findings", [])})
-        session.final = FinalAnswer(
-            answer=(
-                f"Two independent reviewers ({who}) rejected this deliverable, so "
-                "it was NOT delivered and this is not reported as a success. The "
-                "work is still in the session sandbox; see the unresolved risks "
-                "below for what they found."
-            ),
-            confidence="low",
-            assumptions=[],
-            risks_unresolved=list(session.unresolved),
-            next_action=(
-                "Address the review findings and rerun, or reply in this session "
-                "to have the council revise the file in place."
-            ),
+        return _finish_undelivered(
+            session, manager, store,
+            (f"Two independent reviewers ({who}) rejected" if confirmer else
+             f"The independent reviewer ({who}) rejected")
+            + " this deliverable, so "
+            "it was NOT delivered and this is not reported as a success. The "
+            "work is still in the session sandbox; see the unresolved risks "
+            "below for what was found.",
+            "Address the review findings and rerun, or reply in this session "
+            "to have the council revise the file in place.",
         )
-        if not session.turns:
-            session.turns.append({"role": "user", "text": session.task.text})
-        session.turns.append({"role": "council", "text": session.final.answer})
-        session.outcome = "failed_verification"
-        manager.transition(session, SessionStatus.failed)
-        store.log_event(sid, "final_composed", session.final.model_dump())
-        store.save_session(session)
-        return session
 
     # Verified — NOW deliver (the one approval gate) and, if the destination is
     # unknown, ask the delivery-target question.
@@ -6397,11 +6465,21 @@ def _deliberate(
                 session.final = compose(session, council, compose_call)
             except AgentInputRequired as e:
                 return _pause_for_input(session, manager, store, e, purpose="compose")
+    return _finish_composed(session, manager, council, registry, store)
+
+
+def _finish_composed(
+    session: Session, manager: SessionManager, council: Council,
+    registry: AgentRegistry, store: LogStore,
+) -> Session:
+    """Check the composed answer, then record what the run really achieved."""
+    sid = session.session_id
+    nothing_usable = session.final.partial and not session.final.authors
     # An answer-only run has no file to check before delivery, so its check runs
     # HERE, on the composed answer. Skipping it left every question and research
     # task with exactly one model and nothing verifying it — the precise gap the
     # "one does, one checks" floor was meant to close.
-    if session.final and not session.review:
+    if not nothing_usable and not session.review:
         _review_deliverable(session, council, registry, store, [],
                             answer=session.final.answer or "")
 
@@ -6428,19 +6506,78 @@ def _deliberate(
         store.log_event(sid, "review_failed_confidence_capped",
                         {"reviewer": reviewer, "confirmed": rejected,
                          "findings": session.review.get("findings", [])})
+    _disclose_unchecked(session)
     if not session.turns:
         session.turns.append({"role": "user", "text": session.task.text})
     session.turns.append({"role": "council", "text": session.final.answer})
-    session.outcome = "failed_verification" if rejected else "succeeded"
-    manager.transition(session, SessionStatus.done)
+    session.outcome = (
+        "failed_verification" if rejected else
+        "failed" if nothing_usable else
+        "partial" if session.final.partial else
+        "succeeded"
+    )
+    manager.transition(
+        session, SessionStatus.failed if nothing_usable else SessionStatus.done)
     store.log_event(sid, "final_composed", session.final.model_dump())
     store.save_session(session)
     return session
 
 
+def _finish_undelivered(
+    session: Session, manager: SessionManager, store: LogStore,
+    answer: str, next_action: str,
+) -> Session:
+    """End a run whose files exist but failed a check: nothing is promoted."""
+    session.final = FinalAnswer(
+        answer=answer, confidence="low", assumptions=[],
+        risks_unresolved=list(session.unresolved), next_action=next_action,
+    )
+    if not session.turns:
+        session.turns.append({"role": "user", "text": session.task.text})
+    session.turns.append({"role": "council", "text": answer})
+    session.outcome = "failed_verification"
+    manager.transition(session, SessionStatus.failed)
+    store.log_event(session.session_id, "final_composed", session.final.model_dump())
+    store.save_session(session)
+    return session
 
-def _parse_proposals(sid: str, text: str, role: Role = Role.implementer) -> list[ProposedAction]:
-    return _parse_proposals_impl(sid, text, role)
+
+def _disclose_unchecked(session: Session) -> None:
+    """A check that did not happen is stated, and the result is not 'high'."""
+    notes = []
+    if (session.review or {}).get("verdict") == "skipped":
+        notes.append(f"no other model checked this result: {session.review.get('reason')}")
+    notes.extend(
+        f"tests were not run ({a.filename}): {a.error or 'not approved'}"
+        for a in session.proposed_actions
+        if a.kind == "run_tests" and a.status in ("failed", "denied")
+        and not a.args.get("superseded")
+    )
+    read = {a.filename for a in session.proposed_actions
+            if a.kind == "read_file" and a.status == "executed"}
+    for attachment in session.attachments:
+        parts = attachment.get("parts") or []
+        unread = [p for p in parts if p not in read]
+        if unread:
+            notes.append(
+                f"{attachment['name']} is long ({attachment['chars']:,} characters) and "
+                f"{len(unread)} of its {len(parts) + 1} parts were not read")
+    for note in notes:
+        if note not in session.unresolved:
+            session.unresolved.append(note)
+        if note not in session.final.risks_unresolved:
+            session.final.risks_unresolved.append(note)
+    if notes and session.final.confidence == "high":
+        session.final.confidence = "medium"
+
+
+def _parse_proposals(sid: str, text: str, role: Role = Role.implementer,
+                     author: Optional[str] = None) -> list[ProposedAction]:
+    actions = _parse_proposals_impl(sid, text, role)
+    if author:
+        for action in actions:
+            action.authors = [author]
+    return actions
 
 
 def _append_proposals(session: Session, store: LogStore, actions: list[ProposedAction]) -> None:
@@ -6468,7 +6605,8 @@ def _collect_proposals(session: Session, store: LogStore) -> None:
     )
     if draft is None:
         return
-    _append_proposals(session, store, _parse_proposals(session.session_id, draft.content))
+    _append_proposals(session, store, _parse_proposals(
+        session.session_id, draft.content, author=draft.agent))
 
 
 def _ensure_redelivery_promotes(session: Session, store: LogStore) -> None:
@@ -6543,8 +6681,12 @@ def _intended_filenames(session: Session) -> list[str]:
         (c for c in reversed(session.contributions) if c.role in (Role.lead, Role.implementer)),
         None,
     )
-    text = f"{draft.content if draft else ''}\n{_execution_task(session)}"
-    seen: set[str] = set()
+    text = "\n".join([
+        draft.content if draft else "", _requested_names_text(session),
+        *(a["name"] for a in session.attachments if a.get("kind") == "text"),
+    ])
+    # the coordinator's own copies of a long attachment are never outputs
+    seen: set[str] = {p.lower() for a in session.attachments for p in a.get("parts") or []}
     out: list[str] = []
     for m in list(_ARTIFACT_MARKER.finditer(text)) + list(_FILENAME_RE.finditer(text)):
         name = m.group(1).strip()
@@ -6648,7 +6790,7 @@ def _salvage_from_panel(session: Session, store: LogStore) -> None:
     sid = session.session_id
     _append_proposals(session, store, [
         ProposedAction(session_id=sid, kind="write_file", role=Role.implementer,
-                       filename=filename, content=body,
+                       filename=filename, content=body, authors=[agent_name],
                        args={"filename": filename, "content": body}),
         ProposedAction(session_id=sid, kind="promote", role=Role.implementer,
                        filename=filename, args={"filename": filename}),
@@ -6773,7 +6915,18 @@ def _score_candidates(session: Session, judges: list[CouncilMember], group: list
     ordered = sorted(group, key=lambda c: c["namespaced"])
     n = len(ordered)
     labeled = [(f"Candidate {i + 1}", c["content"], c.get("_runtime") or "") for i, c in enumerate(ordered)]
-    prompt = rounds.score_candidates_prompt(session, labeled, source)
+    # Each judge reads the candidates from a different starting point, so no
+    # seat is always read first. The numbers stay the same for everyone.
+    prompts = {
+        judge.agent: rounds.score_candidates_prompt(
+            session, labeled[k % n:] + labeled[:k % n], source)
+        for k, judge in enumerate(judges)
+    }
+    # An author does not score or vote for its own file. With only two
+    # candidates that would leave each scored by its rival alone, so both
+    # judges' comparisons count in full there.
+    own = {c["agent"]: i + 1 for i, c in enumerate(ordered)} if n > 2 else {}
+    own_scores_dropped = {i + 1: 0 for i in range(n)}
     sid = session.session_id
     agg = {i + 1: 0 for i in range(n)}
     votes = {i + 1: 0 for i in range(n)}
@@ -6791,6 +6944,12 @@ def _score_candidates(session: Session, judges: list[CouncilMember], group: list
             if not scores and winner is None:
                 continue
             judged += 1
+            mine = own.get(judge.agent)
+            if mine:
+                own_scores_dropped[mine] += 1
+                scores = {idx: s for idx, s in scores.items() if idx != mine}
+                if winner == mine:
+                    winner, defs = max(scores, key=scores.get, default=None), []
             for idx, s in scores.items():
                 agg[idx] += s
             if winner:
@@ -6801,7 +6960,7 @@ def _score_candidates(session: Session, judges: list[CouncilMember], group: list
 
     first, rest = judges[:config.JUDGE_FIRST_WAVE], judges[config.JUDGE_FIRST_WAVE:]
     if first:
-        tally(_fan_out(session, first, lambda j: _judge_one(j, prompt, call, n), "judge"))
+        tally(_fan_out(session, first, lambda j: _judge_one(j, prompts[j.agent], call, n), "judge"))
     named = [i for i, v in votes.items() if v > 0]
     unanimous = (len(named) == 1 and votes[named[0]] == judged
                  and judged >= config.JUDGE_EARLY_STOP_MIN_VOTES)
@@ -6809,8 +6968,18 @@ def _score_candidates(session: Session, judges: list[CouncilMember], group: list
         store.log_event(sid, "judge_vote_early_stop",
                         {"winner": named[0], "votes": judged, "skipped": len(rest)})
     elif rest:
-        tally(_fan_out(session, rest, lambda j: _judge_one(j, prompt, call, n), "judge"))
+        tally(_fan_out(session, rest, lambda j: _judge_one(j, prompts[j.agent], call, n), "judge"))
+    for idx, dropped in own_scores_dropped.items():
+        if dropped and judged > dropped:  # same scale as candidates every judge scored
+            agg[idx] = round(agg[idx] * judged / (judged - dropped))
     return ordered, agg, votes, defects, judged
+
+
+def _candidate_rank(ordered: list[dict], agg: dict, votes: dict, i: int) -> tuple:
+    """Score, then votes. A dead heat is settled by a content hash: file length
+    rewarded padding, and list order always favoured the same seat."""
+    return (agg[i + 1], votes[i + 1],
+            hashlib.sha256(ordered[i]["content"].encode("utf-8")).hexdigest())
 
 
 def _apply_reply_edits(content: str, reply: str, sid: str) -> tuple[str, int]:
@@ -6883,7 +7052,8 @@ def _try_next_candidate(session: Session, store: LogStore) -> bool:
                 action.args["candidate_failover"] = ",".join(agents)
         for candidate in candidates:
             _ship_winner(
-                session, store, candidate["base"], candidate["content"]
+                session, store, candidate["base"], candidate["content"],
+                [candidate["agent"]],
             )
         store.save_session(session)
         return True
@@ -6911,13 +7081,14 @@ def _try_next_candidate(session: Session, store: LogStore) -> bool:
                 a.error = ""
                 a.failure_layer = ""
                 a.args["candidate_failover"] = cand.get("agent")
-        _ship_winner(session, store, base, cand["content"])
+        _ship_winner(session, store, base, cand["content"], [cand["agent"]])
         store.save_session(session)
         return True
     return False
 
 
-def _ship_winner(session: Session, store: LogStore, base: str, content: str) -> None:
+def _ship_winner(session: Session, store: LogStore, base: str, content: str,
+                 authors: list[str]) -> None:
     """Propose write+promote of the chosen file (delivery still gated by the
     human approval and the runtime verification).
 
@@ -6953,6 +7124,7 @@ def _ship_winner(session: Session, store: LogStore, base: str, content: str) -> 
         # the supposed fallback rerun the broken producer first.
         existing.content = content
         existing.args["content"] = content
+        existing.authors = list(authors)
         existing.status = "proposed"
         existing.error = ""
         existing.failure_layer = ""
@@ -6969,7 +7141,7 @@ def _ship_winner(session: Session, store: LogStore, base: str, content: str) -> 
         return
     _append_proposals(session, store, [
         ProposedAction(session_id=sid, kind="write_file", role=Role.implementer,
-                       filename=filename, content=content,
+                       filename=filename, content=content, authors=list(authors),
                        args={"filename": filename, "content": content}),
         ProposedAction(session_id=sid, kind="promote", role=Role.implementer,
                        filename=filename, args={"filename": filename}),
@@ -6994,8 +7166,7 @@ def _chair_finish(session: Session, ordered: list[dict], agg: dict, votes: dict,
         return fallback
     sid = session.session_id
     order = sorted(range(len(ordered)),
-                   key=lambda i: (agg[i + 1], votes[i + 1], len(ordered[i]["content"])),
-                   reverse=True)
+                   key=lambda i: _candidate_rank(ordered, agg, votes, i), reverse=True)
     win_i, run_i = order[0], order[1]
     # A goal milestone never pauses mid-goal for a human merge decision — the
     # chosen winner ships and the run keeps moving (unattended goals used to
@@ -7101,7 +7272,8 @@ def _chair_recover(session: Session, crashers: list[dict], call: AgentCall,
         store.log_event(sid, "chair_recover_failed", {"file": base, "detail": detail})
         return None
     store.log_event(sid, "chair_recovered", {"agent": target["agent"], "file": base, "edits": applied})
-    return {"agent": target["agent"] + " (chair-repaired)", "base": base, "content": content}
+    return {"agent": target["agent"] + " (chair-repaired)", "base": base, "content": content,
+            "authors": [target["agent"], ans.agent]}
 
 
 def _parse_integration_offer(
@@ -7127,9 +7299,11 @@ def _parse_integration_offer(
     if testable and not ran:
         store.log_event(session.session_id, "integration_rejected", {"reason": "runtime failure", "detail": detail})
         return None
+    codifier = _codifier(session)
     proposal = IntegrationProposal(
         filename=filename,
         content=content,
+        author=codifier.agent if codifier else "",
         rationale=rationale or "The codifier identified complementary implementation details.",
         source_candidates=sources,
         winner_agent=ordered[winner_index].get("agent", ""),
@@ -7528,7 +7702,7 @@ def _run_best_of_n(session: Session, council: Council, panel: list[CouncilMember
         if rec is None:
             store.log_event(sid, "best_of_n_all_failed_runtime", {"n": len(group)})
             return None
-        _ship_winner(session, store, rec["base"], rec["content"])
+        _ship_winner(session, store, rec["base"], rec["content"], rec["authors"])
         return {"agent": rec["agent"], "file": rec["base"], "score": None, "votes": 0,
                 "judges": 0, "candidates": len(group), "authored": len(group),
                 "runnable": 1, "fixes": 1, "chair": "chair recovered a failed candidate"}
@@ -7550,7 +7724,7 @@ def _run_best_of_n(session: Session, council: Council, panel: list[CouncilMember
         store.log_event(sid, "winner_selected",
                         {"agent": winner["agent"], "file": base, "score": None,
                          "votes": 0, "judges": 0, "candidates": len(group), "reason": "sole runner"})
-        _ship_winner(session, store, base, sole_content)
+        _ship_winner(session, store, base, sole_content, [winner["agent"]])
         return {"agent": winner["agent"], "file": base, "score": None, "votes": 0,
                 "judges": 0, "candidates": len(group), "authored": len(group),
                 "runnable": 1, "fixes": frontier_edits,
@@ -7566,8 +7740,7 @@ def _run_best_of_n(session: Session, council: Council, panel: list[CouncilMember
                 "could be completed"
             )
         return None  # scoring collapsed → author path (with its own nets) instead
-    wi = max(range(len(ordered)),
-             key=lambda i: (agg[i + 1], votes[i + 1], len(ordered[i]["content"])))
+    wi = max(range(len(ordered)), key=lambda i: _candidate_rank(ordered, agg, votes, i))
     # CHAIR — ONE codifier pass ratifies/overrides the vote, applies surgical
     # fixes, and (when enabled) makes the integration offer.
     wi, content, applied, chair_action, integration = _chair_finish(
@@ -7616,7 +7789,11 @@ def _run_best_of_n(session: Session, council: Council, panel: list[CouncilMember
         c["namespaced"] for i, c in enumerate(ordered)
         if i != wi and c.get("namespaced")
     ]
-    _ship_winner(session, store, base, content)
+    codifier = _codifier(session)
+    _ship_winner(session, store, base, content, [
+        winner["agent"],
+        *([codifier.agent] if codifier and content != winner["content"] else []),
+    ])
     return {"agent": winner["agent"], "file": base, "score": agg[label],
             "votes": votes[label], "judges": judged, "candidates": len(group),
             "authored": len(group), "runnable": len(runnable),
@@ -7655,7 +7832,8 @@ def _materialize_artifacts(session: Session, call: AgentCall, store: LogStore) -
             continue
         action = ProposedAction(
             session_id=sid, kind="write_file", role=Role.implementer,
-            filename=fn, content=content, args={"filename": fn, "content": content},
+            filename=fn, content=content, authors=[result.agent],
+            args={"filename": fn, "content": content},
         )
         session.proposed_actions.append(action)
         store.log_event(
@@ -7747,6 +7925,7 @@ def _complete_truncated_artifacts(
             except OSError as e:
                 session.unresolved.append(f"could not append to '{action.filename}': {e}")
                 break
+            action.authors.append(result.agent)
             store.log_event(sid, "artifact_continued",
                             {"file": action.filename, "added": len(addition)})
 
@@ -8063,6 +8242,13 @@ def _tests_failed(action: ProposedAction) -> Optional[str]:
     return None
 
 
+def _failing_tests(session: Session) -> list[ProposedAction]:
+    """Test runs whose latest result is a failure. A repair supersedes the runs
+    it answers, so a corrected command does not leave the wrong one failing."""
+    return [a for a in session.proposed_actions
+            if _tests_failed(a) is not None and not a.args.get("superseded")]
+
+
 def _run_test_fix_loop(
     session: Session, manager: SessionManager, governance: Governance, store: LogStore,
     lead: CouncilMember, call: AgentCall, lead_call: AgentCall,
@@ -8074,13 +8260,10 @@ def _run_test_fix_loop(
     A build either ships passing its own tests or says exactly why not."""
     sid = session.session_id
     while session.test_fix_attempts < config.MAX_TEST_FIX_ATTEMPTS:
-        latest = next((a for a in reversed(session.proposed_actions)
-                       if a.kind == "run_tests"), None)
-        if latest is None:
+        failing = _failing_tests(session)
+        if not failing:
             return False
-        failure = _tests_failed(latest)
-        if failure is None:
-            return False
+        failure = "\n\n".join(_tests_failed(a) or "" for a in failing)
         remaining = (session.budgets.max_agent_calls - session.agent_calls
                      - config.COMPOSER_RESERVED_CALLS)
         if remaining < 1:
@@ -8102,8 +8285,8 @@ def _run_test_fix_loop(
         except (AgentError, BudgetExceeded) as e:
             session.unresolved.append(f"test-fix attempt {attempt} failed: {e}")
             return False
-        new_actions = _parse_proposals(sid, c.content)
-        fixes = [a for a in new_actions if a.kind in ("write_file", "edit_file")]
+        new_actions = _parse_proposals(sid, c.content, author=c.agent)
+        fixes = [a for a in new_actions if a.kind in ("write_file", "edit_file", "install_deps")]
         reruns = [a for a in new_actions if a.kind == "run_tests"]
         if not fixes and not reruns:
             session.unresolved.append(
@@ -8113,14 +8296,14 @@ def _run_test_fix_loop(
         # the same command re-runs unless the lead explicitly changed it
         if not reruns:
             reruns = [ProposedAction(session_id=sid, kind="run_tests",
-                                     role=Role.implementer, filename=latest.filename,
-                                     args=dict(latest.args))]
+                                     role=Role.implementer, filename=a.filename,
+                                     args=dict(a.args)) for a in failing]
+        for a in failing:
+            a.args["superseded"] = "1"
         _append_proposals(session, store, fixes + reruns)
         if _execute_actions(session, manager, governance, store, promotes=False):
             return True
-    latest = next((a for a in reversed(session.proposed_actions)
-                   if a.kind == "run_tests"), None)
-    if latest is not None and _tests_failed(latest) is not None:
+    if _failing_tests(session):
         note = f"tests still failing after {config.MAX_TEST_FIX_ATTEMPTS} fix attempts"
         if note not in session.unresolved:
             session.unresolved.append(note)
@@ -8331,7 +8514,8 @@ def _repair_missing_deliverable(
             {"reason": "unchanged repair payload was already attempted"},
         )
         return False
-    proposals = [a for a in _parse_proposals(session.session_id, reply.content)
+    proposals = [a for a in _parse_proposals(session.session_id, reply.content,
+                                             author=reply.agent)
                  if a.kind in ("write_file", "edit_file", "install_deps", "build_artifact", "promote")]
     if not any(a.kind == "build_artifact" for a in proposals):
         recovery.finish_repair(session, repair_record, verified=False)
@@ -8460,7 +8644,8 @@ def _repair_artifact_failure(
                 {"attempt": attempt, "reason": "unchanged repair payload"},
             )
             break
-        writes = [a for a in _parse_proposals(session.session_id, reply.content)
+        writes = [a for a in _parse_proposals(session.session_id, reply.content,
+                                              author=reply.agent)
                   if a.kind == "write_file"
                   and a.filename.replace("\\", "/") == filename and a.content.strip()]
         if len(writes) != 1:
@@ -9198,14 +9383,13 @@ def resume_with_input(
 
     if req.purpose == "compose":
         manager.transition(session, SessionStatus.composing)
-        session.final = parse_final(session, result.content) or fallback_final(
-            session, "summarizer answer after user input was unparseable"
-        )
-        session.outcome = "succeeded"
-        manager.transition(session, SessionStatus.done)
-        store.log_event(sid, "final_composed", session.final.model_dump())
-        store.save_session(session)
-        return session
+        session.final = parse_final(session, result.content)
+        if session.final:
+            session.final.authors = [req.agent]
+        else:
+            session.final = fallback_final(
+                session, "summarizer answer after user input was unparseable")
+        return _finish_composed(session, manager, session.council, registry, store)
 
     # Deliberation pause: the human answered an agent's question mid-run; the
     # answer (and the resumed call's output) are now in the session context.

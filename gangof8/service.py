@@ -52,6 +52,7 @@ from .logstore import LogStore
 from .loop import (
     SessionCancelled,
     _agent_call,
+    _file_authors,
     resume_deliberation,
     resume_session,
     resume_with_input,
@@ -96,7 +97,7 @@ from .settings import (
     save_settings,
 )
 from .seat_profiles import PRODUCTION_SEATS, SeatProfileStore
-from .uploads import UploadStore, attachment_context
+from .uploads import UploadStore, attachment_context, attachment_parts
 from .workbench import (
     OutcomeContract,
     Playbook,
@@ -1509,6 +1510,11 @@ class GangOf8Service:
 
         if profile != "auto":
             if not candidates[profile]["eligible"] and require_eligible:
+                if profile == "build_team" and has_attachments:
+                    raise ValueError(
+                        "Planned build cannot read attached files. Choose another mode, "
+                        "or put the files in the project folder and name them in the task."
+                    )
                 raise ValueError(
                     f"execution profile '{profile}' is not available for this task"
                 )
@@ -1912,6 +1918,14 @@ class GangOf8Service:
             rec = self.uploads.get(uid)
             if rec:
                 session.attachments.append({"id": rec["id"], "name": rec["name"], "kind": rec["kind"]})
+                parts = attachment_parts(rec)
+                if parts:
+                    sandbox = executor.artifacts_dir(self.store.data_dir, session.session_id)
+                    sandbox.mkdir(parents=True, exist_ok=True)
+                    for part_name, part_text in parts:
+                        (sandbox / part_name).write_text(part_text, encoding="utf-8", newline="")
+                    session.attachments[-1].update(
+                        chars=rec["chars"], parts=[part_name for part_name, _ in parts])
         self.store.log_event(
             session.session_id,
             "outcome_contract_frozen",
@@ -5981,6 +5995,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
     ) -> dict[str, dict]:
         """Bind accepted hashes to the real author or deterministic transform."""
         records: dict[str, dict] = {}
+        file_authors = _file_authors(session)
         assembly_result = dict(session.assembly_result or {})
         deterministic = bool(assembly_result)
         model_calls = int(assembly_result.get("model_calls") or 0)
@@ -6034,6 +6049,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                     "method": "model_authored",
                     "agent": authored.get("agent") if authored else None,
                 }
+            record["authors"] = file_authors
             records[name] = record
         return records
 
@@ -6474,10 +6490,24 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             seat for seat in self._frontier_seats()
             if seat in self.panel and seat in self.registry.names()
         ]
-        if not enabled_frontier:
+        release_owners = {
+            seat for package in goal.milestones if package.release_files
+            for seat in (
+                package.owner,
+                *(author for record in package.output_provenance.values()
+                  for author in record.get("authors") or []),
+            ) if seat
+        }
+        registered = self.registry.names()
+        other_seats = [
+            seat for seat in dict.fromkeys([*self.panel, *sorted(registered)])
+            if seat in registered and seat not in release_owners
+            and seat not in ("system", "mock")
+        ]
+        if not enabled_frontier and not other_seats:
             if not deterministic_release and not browser_failures:
                 session.quality_gate = {
-                    "verdict": "SKIPPED", "detail": "no frontier seat is enabled",
+                    "verdict": "SKIPPED", "detail": "no second model is enabled",
                     "browser_acceptance": browser_evidence,
                 }
                 try:
@@ -6510,9 +6540,6 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
             self.manager.transition(session, SessionStatus.failed)
             self.store.save_session(session)
             return False
-        release_owners = {
-            package.owner for package in goal.milestones if package.release_files
-        }
         verifier_pool = [
             seat for seat in enabled_frontier if seat not in release_owners
         ]
@@ -6527,20 +6554,15 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
         # Drawn from every registered seat, like the deliverable review: the
         # duo panel is [claude, codex], so a panel-only pool left a healthy
         # Gemini out and the release paused anyway.
-        registered = self.registry.names()
         fallback_pool = [
-            seat for seat in dict.fromkeys(
-                [*self.panel, *sorted(registered)])
-            if seat in registered
-            and seat not in release_owners
-            and seat not in verifier_pool
-            and seat not in ("system", "mock")
+            seat for seat in other_seats
+            if seat not in verifier_pool
             and not self.seat_health.is_unavailable(seat)
         ]
         # Prefer seats that can actually answer; if health has marked every
         # candidate unavailable, keep the original pool so the transport
         # retry/UNAVAILABLE path reports honestly rather than aborting here.
-        verifier_pool = (healthy_pool + fallback_pool) or verifier_pool
+        verifier_pool = (healthy_pool + fallback_pool) or verifier_pool or other_seats
         verifier_name = verifier_pool[0] if verifier_pool else None
         if verifier_name is None:
             detail = (
@@ -10290,6 +10312,7 @@ if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.Se
                 else:
                     write.content = proposal.content
                     write.args["content"] = proposal.content
+                    write.authors = [a for a in (proposal.author, *write.authors) if a]
                     proposal.status = "adopted"
             else:
                 proposal.status = "kept_winner"
